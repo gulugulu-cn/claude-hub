@@ -27,7 +27,7 @@ def push_manifest(acc_dir) -> list:
     if not ob: return []
     vers = versions(acc_dir); out = []
     for e in ob:
-        if not SAFE_ID.match(e["doc_id"]): continue
+        if not isinstance(e["doc_id"], str) or not SAFE_ID.match(e["doc_id"]): continue
         docs = state.load(acc_dir, e["collection"]); doc = docs.get(e["doc_id"])
         if doc is None: continue
         p = acc_dir / "state" / "_push" / e["collection"] / f'{e["doc_id"]}.json'
@@ -77,7 +77,7 @@ def absorb_pull(acc_dir, pull_dir) -> dict:
             did = f.stem
             if isinstance(raw, dict) and "data" in raw and ("version" in raw or "id" in raw):
                 did = raw.get("id", did)
-                if not SAFE_ID.match(did):
+                if not isinstance(did, str) or not SAFE_ID.match(did):
                     report.setdefault("_skipped", []).append(f"{coll}/{f.name}: 文档 id 不合法")
                     continue
                 data = raw["data"]
@@ -87,7 +87,7 @@ def absorb_pull(acc_dir, pull_dir) -> dict:
                 if "version" in raw and isinstance(raw["version"], int):
                     vers[f"{coll}/{did}"] = raw["version"]
             else:
-                if not SAFE_ID.match(did):
+                if not isinstance(did, str) or not SAFE_ID.match(did):
                     report.setdefault("_skipped", []).append(f"{coll}/{f.name}: 文档 id 不合法")
                     continue
                 data = raw
@@ -98,6 +98,6 @@ def absorb_pull(acc_dir, pull_dir) -> dict:
             else: rep["kept"] += 1
             to_unlink.append(f)
         state.save(acc_dir, coll, docs)
+        save_versions(acc_dir, vers)
         for f in to_unlink: f.unlink()
-    save_versions(acc_dir, vers)
     return report
