@@ -1,21 +1,33 @@
 """本地 state ↔ Artifact db。本模块不联网:只产推送清单、吸收拉取结果;真正的读写由 Claude 用 ArtifactData 工具执行。"""
-import json, shutil
+import json, os, re, shutil
 from datetime import datetime
 from pathlib import Path
 import state
 
+SAFE_ID = re.compile(r"^[A-Za-z0-9_\-.~:@+]{1,200}$")
+
 def _vpath(acc_dir): return Path(acc_dir) / "state" / "_versions.json"
 def versions(acc_dir) -> dict:
-    p = _vpath(acc_dir); return json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
+    p = _vpath(acc_dir)
+    if not p.exists(): return {}
+    try:
+        v = json.loads(p.read_text(encoding="utf-8"))
+        if not isinstance(v, dict): raise ValueError("not a dict")
+        return v
+    except (json.JSONDecodeError, ValueError):
+        p.rename(p.with_suffix(".json.broken")); return {}
 def save_versions(acc_dir, v: dict):
     p = _vpath(acc_dir); p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(json.dumps(v, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+    tmp = p.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(v, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+    os.replace(str(tmp), str(p))
 
 def push_manifest(acc_dir) -> list:
     acc_dir = Path(acc_dir); ob = state.outbox(acc_dir)
     if not ob: return []
     vers = versions(acc_dir); out = []
     for e in ob:
+        if not SAFE_ID.match(e["doc_id"]): continue
         docs = state.load(acc_dir, e["collection"]); doc = docs.get(e["doc_id"])
         if doc is None: continue
         p = acc_dir / "state" / "_push" / e["collection"] / f'{e["doc_id"]}.json'
@@ -23,7 +35,7 @@ def push_manifest(acc_dir) -> list:
         p.write_text(json.dumps(doc, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
         w = {"op": "set", "collection": e["collection"], "doc_id": e["doc_id"], "file_path": str(p.resolve())}
         key = f'{e["collection"]}/{e["doc_id"]}'
-        if key in vers: w["if_version"] = vers[key]
+        if key in vers and isinstance(vers[key], int): w["if_version"] = vers[key]
         out.append(w)
     return out
 
@@ -34,7 +46,10 @@ def mark_pushed(acc_dir):
     shutil.rmtree(acc_dir / "state" / "_push", ignore_errors=True)
 
 def _at(doc):
-    try: return datetime.fromisoformat(doc.get("at", "").replace("Z", "+00:00"))
+    try:
+        dt = datetime.fromisoformat(doc.get("at", "").replace("Z", "+00:00"))
+        if dt.tzinfo is None: dt = dt.astimezone()
+        return dt
     except Exception: return None
 
 def newer(remote: dict, local) -> bool:
@@ -52,6 +67,7 @@ def absorb_pull(acc_dir, pull_dir) -> dict:
         coll = coll_dir.name
         if coll not in state.COLLECTIONS: continue
         docs = state.load(acc_dir, coll); rep = report.setdefault(coll, {"updated": 0, "kept": 0})
+        to_unlink = []
         for f in sorted(coll_dir.glob("*.json")):
             try:
                 raw = json.loads(f.read_text(encoding="utf-8"))
@@ -60,13 +76,28 @@ def absorb_pull(acc_dir, pull_dir) -> dict:
                 continue
             did = f.stem
             if isinstance(raw, dict) and "data" in raw and ("version" in raw or "id" in raw):
-                data = raw["data"]; did = raw.get("id", did)
-                if "version" in raw: vers[f"{coll}/{did}"] = raw["version"]
+                did = raw.get("id", did)
+                if not SAFE_ID.match(did):
+                    report.setdefault("_skipped", []).append(f"{coll}/{f.name}: 文档 id 不合法")
+                    continue
+                data = raw["data"]
+                if not isinstance(data, dict):
+                    report.setdefault("_skipped", []).append(f"{coll}/{f.name}: 文档必须是对象")
+                    continue
+                if "version" in raw and isinstance(raw["version"], int):
+                    vers[f"{coll}/{did}"] = raw["version"]
             else:
+                if not SAFE_ID.match(did):
+                    report.setdefault("_skipped", []).append(f"{coll}/{f.name}: 文档 id 不合法")
+                    continue
                 data = raw
+                if not isinstance(data, dict):
+                    report.setdefault("_skipped", []).append(f"{coll}/{f.name}: 文档必须是对象")
+                    continue
             if newer(data, docs.get(did)): docs[did] = data; rep["updated"] += 1
             else: rep["kept"] += 1
-            f.unlink()
+            to_unlink.append(f)
         state.save(acc_dir, coll, docs)
+        for f in to_unlink: f.unlink()
     save_versions(acc_dir, vers)
     return report

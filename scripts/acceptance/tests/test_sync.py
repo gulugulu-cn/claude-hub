@@ -77,5 +77,66 @@ class PullTests(SyncBase):
         self.assertIn("_skipped", r)
         self.assertEqual(len(r["_skipped"]), 1)
         self.assertIn("verdicts/X.json", r["_skipped"][0])
+        # Bad file remains on disk
+        self.assertTrue((vdir / "X.json").exists())
+    def test_non_dict_wrapped_data_skipped(self):
+        self.put("verdicts", "G-01", {"id": "G-01", "data": "not_a_dict", "version": 1})
+        r = sync.absorb_pull(self.tmp, self.tmp / "state" / "_pull")
+        self.assertNotIn("G-01", state.load(self.tmp, "verdicts"))
+        self.assertIn("_skipped", r)
+        self.assertIn("文档必须是对象", r["_skipped"][0])
+        self.assertTrue((self.tmp / "state" / "_pull" / "verdicts" / "G-01.json").exists())
+    def test_non_dict_bare_data_skipped(self):
+        self.put("verdicts", "G-01", [])
+        r = sync.absorb_pull(self.tmp, self.tmp / "state" / "_pull")
+        self.assertNotIn("G-01", state.load(self.tmp, "verdicts"))
+        self.assertIn("_skipped", r)
+        self.assertIn("文档必须是对象", r["_skipped"][0])
+    def test_non_dict_null_skipped(self):
+        vdir = self.tmp / "state" / "_pull" / "verdicts"; vdir.mkdir(parents=True, exist_ok=True)
+        (vdir / "G-01.json").write_text("null", encoding="utf-8")
+        r = sync.absorb_pull(self.tmp, self.tmp / "state" / "_pull")
+        self.assertNotIn("G-01", state.load(self.tmp, "verdicts"))
+        self.assertIn("_skipped", r)
+    def test_atomicity_bad_file_remains_good_saved(self):
+        self.put("verdicts", "G-01", {"status": "pass", "at": "2026-10-14T20:00:00+08:00"})
+        vdir = self.tmp / "state" / "_pull" / "verdicts"
+        (vdir / "BAD.json").write_text("x" * 1000, encoding="utf-8")  # Invalid JSON, will fail to parse
+        r = sync.absorb_pull(self.tmp, self.tmp / "state" / "_pull")
+        # G-01 should be absorbed and saved
+        self.assertEqual(r["verdicts"]["updated"], 1)
+        self.assertEqual(state.load(self.tmp, "verdicts")["G-01"]["status"], "pass")
+        # BAD.json should remain on disk (skipped)
+        self.assertTrue((vdir / "BAD.json").exists())
+        # G-01.json should be deleted
+        self.assertFalse((vdir / "G-01.json").exists())
+    def test_unsafe_id_skipped(self):
+        self.put("verdicts", "G-01", {"id": "../../x", "data": {"status": "pass"}, "version": 1})
+        r = sync.absorb_pull(self.tmp, self.tmp / "state" / "_pull")
+        self.assertNotIn("../../x", state.load(self.tmp, "verdicts"))
+        self.assertIn("_skipped", r)
+        self.assertIn("不合法", r["_skipped"][0])
+    def test_string_version_not_recorded(self):
+        self.put("verdicts", "G-01", {"id": "G-01", "data": {"status": "pass"}, "version": "3"})
+        sync.absorb_pull(self.tmp, self.tmp / "state" / "_pull")
+        v = sync.versions(self.tmp)
+        self.assertNotIn("verdicts/G-01", v)
+    def test_corrupt_versions_json_recovers(self):
+        vpath = self.tmp / "state" / "_versions.json"
+        vpath.parent.mkdir(parents=True, exist_ok=True)
+        vpath.write_text("{", encoding="utf-8")
+        v = sync.versions(self.tmp)
+        self.assertEqual(v, {})
+        self.assertTrue((vpath.with_suffix(".json.broken")).exists())
+    def test_save_versions_no_tmp_remains(self):
+        sync.save_versions(self.tmp, {"verdicts/G-01": 1})
+        self.assertFalse((self.tmp / "state" / "_versions.json.tmp").exists())
+    def test_timezone_aware_vs_naive(self):
+        # Remote naive, local aware (older local should keep local)
+        state.save(self.tmp, "verdicts", {"G-01": {"status": "fail", "at": "2026-10-14T10:00:00"}})
+        self.put("verdicts", "G-01", {"data": {"status": "pass", "at": "2026-10-14T11:00:00"}, "version": 1})
+        r = sync.absorb_pull(self.tmp, self.tmp / "state" / "_pull")
+        # Should absorb because remote is newer (even if naive/aware mismatch)
+        self.assertEqual(r["verdicts"]["updated"], 1)
 
 if __name__ == "__main__": unittest.main()
