@@ -1924,3 +1924,38 @@ git commit -m "docs(acceptance): 第一期 artux 对照与验收台 Chrome 实�
 ```
 
 - [ ] **Step 5: 交接给 artux 会话**（由维护者转达或 SendMessage）：在 artux 仓库 `acc init --project "artux v3"` → `acc import-json <方案目录>/acceptance-items.json …`（同 Step 1 参数）→ 拷 `02-head.md` → `acc build` → `acc publish --url https://claude.ai/artifact/BGhDLbtU2G2Q3VHrVAFhAf`（用新 board.html 原地更新现有 Artifact，db 规则加 `audits`）→ 已有 15 条 selftests 用 `acc pull` 拉回本地成为真相源。
+
+## 验证记录（Task 9）
+
+**import-json**:通过 136 条,6 条 △ 警告(均因 `--allow-vague`):G-04、G-07、A2-04、B2-01、N-08 命中「正常」;B3-05 命中「符合预期」。
+
+**逐字节对照**(`acc build` 产物 vs artux 原文档):
+- 03-功能点与验收标准.md:一致
+- 02-UI验收标准.md:一致(`verify_legend` / `order_note` 抓取无需调整)
+
+**Chrome 实测**(Claude in Chrome,新开标签,经 `python3 -m http.server` 在 127.0.0.1:8765 提供 board.html;`file://` 被扩展拒绝):
+- [x] 1. 顶部 legend 出现「开发自测通过 1」「证据不足 1」「已通过 1」,共 136 条,未开始 133
+- [x] 2. 点「证据不足」后列表仅剩 G-03;详情有品红边框「Vibe Foreman 核对 · 证据不足 · deadbee」块,两条原因均可见
+- [x] 3. G-01 详情为紫色「开发自测通过」、只有蓝框自测记录、无核对块;G-02 为绿色「已通过」,判定按钮「通过」高亮
+- [x] 4. `data-theme=dark` 后品红核对块与自测块文字清晰可读,背景 rgb(10,10,24)
+- [x] 5. 窄窗:`resize_window` 报成功但视口仍 1920,改用 680px 宽 iframe 加载同页(媒体查询按 iframe 视口生效);详情变底部抽屉(`.detail-col` fixed 贴底、max-height 82vh),「收起」点击后抽屉关闭回到列表
+- [x] 6. 页面自身控制台无报错(`onlyErrors` 为空);仅有 Chrome 其它扩展的 MaxListeners / ObjectMultiplex 警告;连接状态显示「离线查看(判定不会保存)」
+
+截图(scratchpad `artux-check/`,不入库):check1-legend.jpg、check2-filter.jpg、check2-audit-block.jpg、check3-g01.jpg、check3-g02.jpg、check4-dark.jpg、check5-drawer.jpg、check5-closed.jpg、check6-console.jpg。
+控制台只能以文字描述,没有单独截图,check6-console.jpg 是重载后的离线状态页。
+
+**偏差 / 发现**:
+- `acc build`(及 `acc validate`)没有 `--allow-vague`,只有 `import-json` 有。artux 数据含 B3-05「符合预期」,导入后直接 `acc build` 会被校验拒绝(「正常」只是 △ 警告,不阻塞)。本次用 scratchpad 里的包装脚本(只把 `schema.validate/warnings` 的 `allow_vague` 强制为 True,仓库代码未改)完成 build。需决定:给 build/validate 加 `--allow-vague`,或由 artux 会话先改 B3-05 措辞(「两类回复都符合预期」不可观测)。
+- 窗口缩放工具未改变视口,窄窗用 iframe 替代,效果等价于 720px 以下媒体查询。
+
+**Step 5 交接(给 artux 会话)**,在 artux 仓库执行:
+```bash
+acc init --project "artux v3"
+acc import-json <方案目录>/acceptance-items.json --project "artux v3" --json-name acceptance-items.json --allow-vague \
+  --verify-legend "$(sed -n 's/^\*\*验证方式\*\*/**验证方式**/p' <方案目录>/03-功能点与验收标准.md | head -1)" \
+  --order-note "$(grep -m1 '^开发顺序' <方案目录>/03-功能点与验收标准.md)"
+cp <方案目录>/_build/02-head.md <acceptance 目录>/02-head.md
+acc build        # 注意:B3-05 未改措辞前会因「符合预期」被拒,见上方偏差
+acc publish --url https://claude.ai/artifact/BGhDLbtU2G2Q3VHrVAFhAf   # 原地更新,db 规则加 audits
+acc pull         # 把已有 15 条 selftests 拉回本地成为真相源
+```
