@@ -1,33 +1,210 @@
 """acc —— acceptance-board 命令行。只做参数解析与打印,逻辑在各模块。"""
-import argparse, sys
+import argparse, datetime, json, subprocess, sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import locate, schema
+import board, extract, locate, render, schema, state, sync
+
+TEMPLATES = Path(__file__).resolve().parents[2] / "skills" / "acceptance-board" / "templates"
+PUBLISH_HELP = """发布 / 更新验收台(由 Claude 用 Artifact 工具执行):
+1. 先 `acc build`(或 `acc build --with-state`)得到 board.html。
+2. 调用 Artifact publish:file_path=<acc_dir>/board.html,icon=checklist,
+   capabilities={"db": {"rules": [
+     {"path": "selftests", "read": "view", "write": "owner"},
+     {"path": "audits",    "read": "view", "write": "owner"},
+     {"path": "verdicts",  "read": "view", "write": "admin"},
+     {"path": "signoffs",  "read": "view", "write": "admin"},
+     {"path": "config",    "read": "view", "write": "admin"}]}, "user": {}}
+   已有 board.json 时带 url=<artifact_url> 原地更新。
+3. 把结果 URL 回填:acc publish --url <URL>
+注意:Chrome 扩展点不进 claude.ai 的 artifact iframe,交互用本地 board.html(acc build --with-state)验证。"""
+
+class CliError(Exception):
+    """可预期的失败:main() 打印 `✗ <msg>` 并返回 1,绝不吐 traceback。"""
+
+def _read_json(path):
+    try: return json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e: raise CliError(f"无法读取 {path}:{e}")
+
+def _data(args):
+    d = locate.acceptance_dir(args.dir); path = d / "items.json"
+    try: return d, schema.load_items(path)
+    except (OSError, ValueError) as e: raise CliError(f"无法读取 {path}:{e}")
+
+def _state(d):
+    try: return state.load_all(d)
+    except (OSError, ValueError) as e: raise CliError(str(e))
+
+def _write_json(path, obj):
+    Path(path).write_text(json.dumps(obj, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+
+def _git_short_head(cwd):
+    try: return subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=cwd, capture_output=True, text=True, check=True).stdout.strip()
+    except Exception: return ""
+
+def cmd_init(args):
+    d = locate.acceptance_dir(args.dir); d.mkdir(parents=True, exist_ok=True); (d / "state").mkdir(exist_ok=True)
+    today = datetime.date.today().isoformat()
+    def put(src, dst):
+        if dst.exists() and not args.force: print(f"保留 {dst.name}"); return
+        t = (TEMPLATES / src).read_text(encoding="utf-8").replace("{{PROJECT}}", args.project).replace("{{DATE}}", today)
+        dst.write_text(t, encoding="utf-8"); print(f"写入 {dst.name}")
+    put("01-开发规范.template.md", d / "01-开发规范.md"); put("02-head.template.md", d / "02-head.md"); put("items.example.json", d / "items.json")
+    for c in state.COLLECTIONS:
+        if not (d / "state" / f"{c}.json").exists(): state.save(d, c, {})
+    if not (d / "state" / "outbox.json").exists(): state.save(d, "outbox", [])
+    gi = d / "state" / ".gitignore"
+    if not gi.exists(): gi.write_text("_push/\n_pull/\n_versions.json\n", encoding="utf-8")
+    print(f"acceptance 目录就绪:{d}\n下一步:按 SKILL.md 从 PRD 推导条目写进 items.json,然后 acc build")
+    return 0
 
 def cmd_validate(args):
-    d = locate.acceptance_dir(args.dir)
-    path = d / "items.json"
-    try:
-        data = schema.load_items(path)
-    except (OSError, ValueError) as e:
-        print(f"✗ 无法读取 {path}:{e}")
-        return 1
-    errs = schema.validate(data)
+    _, data = _data(args); errs = schema.validate(data)
     for e in errs: print("✗", e)
     for w in schema.warnings(data): print("△", w)
-    print(f"{'通过' if not errs else '失败'}:{len(data['items'])} 条,{len(errs)} 个问题")
-    return 1 if errs else 0
+    print(f"{'通过' if not errs else '失败'}:{len(data['items'])} 条,{len(errs)} 个问题"); return 1 if errs else 0
+
+def cmd_build(args):
+    d, data = _data(args); errs = schema.validate(data)
+    if errs:
+        for e in errs: print("✗", e)
+        print(f"校验失败,{len(errs)} 个问题,未生成"); return 1
+    for w in schema.warnings(data): print("△", w)
+    st = _state(d) if args.with_state else None
+    head = (d / "02-head.md").read_text(encoding="utf-8") if (d / "02-head.md").exists() else ""
+    (d / "03-功能点与验收标准.md").write_text(render.render_03(data), encoding="utf-8")
+    (d / "02-UI验收标准.md").write_text(render.render_02(data, head), encoding="utf-8")
+    (d / "board.html").write_text(board.render_board(data, board.TEMPLATE_PATH.read_text(encoding="utf-8"), st), encoding="utf-8")
+    print(f"已生成 02 / 03 / board.html({len(data['items'])} 条{',含本地状态' if st else ''})"); return 0
+
+def cmd_publish(args):
+    d = locate.acceptance_dir(args.dir)
+    if args.url:
+        d.mkdir(parents=True, exist_ok=True)
+        _write_json(d / "board.json", {"artifact_url": args.url, "published_at": state.now(), "schema": 1})
+        print(f"已记录验收台地址:{args.url}"); return 0
+    bj = d / "board.json"
+    print(PUBLISH_HELP); print("当前 board.json:", bj.read_text(encoding="utf-8").strip() if bj.exists() else "(无,首次发布)"); return 0
+
+def cmd_import_json(args):
+    d = locate.acceptance_dir(args.dir)
+    raw = _read_json(args.path)
+    if not isinstance(raw, dict): raise CliError(f"无法读取 {args.path}:顶层必须是对象")
+    if args.project: raw["project"] = args.project
+    if any(getattr(args, k) for k in ("title_03", "verify_legend", "order_note", "json_name")):
+        doc = raw.get("doc")
+        if not isinstance(doc, dict): doc = raw["doc"] = {}
+        for k in ("title_03", "verify_legend", "order_note", "json_name"):
+            if getattr(args, k): doc[k] = getattr(args, k)
+    try: data = schema.apply_defaults(raw)
+    except (AttributeError, TypeError, KeyError, ValueError) as e: raise CliError(f"无法读取 {args.path}:结构不合法({e})")
+    errs = schema.validate(data, allow_vague=args.allow_vague)
+    for e in errs: print("✗", e)
+    for w in schema.warnings(data, allow_vague=args.allow_vague): print("△", w)
+    if errs: print(f"校验失败,{len(errs)} 个问题,未写入"); return 1
+    d.mkdir(parents=True, exist_ok=True)
+    _write_json(d / "items.json", data)
+    print(f"已写入 {d / 'items.json'}({len(data['items'])} 条)"); return 0
+
+def cmd_selftest(args):
+    d, data = _data(args)
+    _state(d); state.outbox(d)  # 先确认状态文件完好,损坏走退出码 1 而不是被当作密钥拦截(3)
+    ev = []
+    for n, text in enumerate(args.evidence or []):
+        e = {"text": text}
+        if args.url and n < len(args.url): e["url"] = args.url[n]
+        if args.path and n < len(args.path): e["path"] = args.path[n]
+        ev.append(e)
+    build = args.build or _git_short_head(d)
+    try: doc = state.record_selftest(d, data, args.id, args.status, build, args.note or "", ev, by=args.by)
+    except KeyError as e: print("✗", e.args[0]); return 2
+    except ValueError as e: print("✗", e); return 3
+    print(f"{args.id} ← {doc['status']} @ {doc['build'] or '(无 build)'},证据 {len(ev)} 条;待推送 {len(state.outbox(d))} 条(acc push)"); return 0
+
+def cmd_status(args):
+    d, data = _data(args); st = _state(d)
+    if args.json:
+        print(json.dumps({"counts": state.counts(data, st, args.milestone), "items": {i["id"]: state.status_of(i["id"], st) for i in data["items"] if not args.milestone or i["milestone"] == args.milestone}}, ensure_ascii=False, indent=1)); return 0
+    c = state.counts(data, st, args.milestone)
+    print(f"共 {c['total']} 条 · 开发自测 {c['dev_pass']} · 通过 {c['pass']} · 不通过 {c['fail'] + c['block']} · 证据不足 {c['weak']} · 进行中 {c['in_progress']} · 未开始 {c['none']}")
+    for ms in data["milestones"]:
+        if args.milestone and ms["id"] != args.milestone: continue
+        mc = state.counts(data, st, ms["id"]); signed = st["signoffs"].get(ms["id"], {}).get("signed")
+        print(f"\n{ms['id']} {ms['name']}  自测 {mc['dev_pass']}/{mc['total']} 通过 {mc['pass']} 不通过 {mc['fail'] + mc['block']} 证据不足 {mc['weak']}  {'已签字' if signed else '未签字'}")
+        for i in data["items"]:
+            if i["milestone"] == ms["id"]: print(f"  {i['id']:<8} {i['priority']} {state.status_of(i['id'], st):<6} {i['title']}")
+    ob = state.outbox(d)
+    if ob: print(f"\n待推送 {len(ob)} 条(acc push)")
+    return 0
+
+def cmd_failing(args):
+    d, data = _data(args); rows = state.failing(data, _state(d))
+    if args.json: print(json.dumps(rows, ensure_ascii=False, indent=1))
+    else:
+        for r in rows: print(f"{r['id']} [{r['status']}] {r['title']} —— {r['note'] or '(无备注)'}")
+        print("没有不通过的条目" if not rows else f"{len(rows)} 条需要修复")
+    return 1 if rows else 0
+
+def cmd_gate(args):
+    d, data = _data(args); gaps = state.gate(data, _state(d), args.milestone)
+    for g in gaps: print("✗", g)
+    print(f"{args.milestone}:{'可放行' if not gaps else f'{len(gaps)} 个缺口,不能开下一里程碑'}"); return 1 if gaps else 0
+
+def cmd_push(args):
+    d = locate.acceptance_dir(args.dir)
+    if args.done: sync.mark_pushed(d); print("outbox 已清空"); return 0
+    writes = sync.push_manifest(d)
+    if not writes: print("没有待推送的改动"); return 0
+    bj = d / "board.json"; url = _read_json(bj).get("artifact_url") if bj.exists() else "<先 acc publish --url>"
+    batches = sync.chunks(writes, 50)
+    print(f"共 {len(writes)} 个 doc,{len(batches)} 批。每批用 ArtifactData action=batch, url={url}, writes=如下;全部成功后执行 acc push --done")
+    for k, b in enumerate(batches, 1): print(f"=== batch {k}/{len(batches)} ==="); print(json.dumps(b, ensure_ascii=False, indent=1))
+    return 0
+
+def cmd_pull(args):
+    d = locate.acceptance_dir(args.dir); rep = sync.absorb_pull(d, d / "state" / "_pull")
+    skipped = rep.pop("_skipped", [])
+    if not rep and not skipped:
+        print(f"state/_pull 为空。先对五个集合各执行 ArtifactData action=list, collection=<名>, out_dir={d / 'state' / '_pull'},再 acc pull"); return 0
+    for c, r in rep.items(): print(f"{c}: 更新 {r['updated']},保留本地 {r['kept']}")
+    for s in skipped: print(f"△ 跳过 {s}")
+    return 0
+
+def cmd_extract(args):
+    d, data = _data(args)
+    lp = Path(args.ledger) if args.ledger else extract.ledger_path_for(locate.git_root(d) or d.parent.parent)
+    if not lp.exists(): print(f"没有 Foreman 清单:{lp}"); return 0
+    ledger = _read_json(lp)
+    if not isinstance(ledger, dict): raise CliError(f"无法读取 {lp}:顶层必须是对象")
+    if not isinstance(data.get("drafts", []), list): raise CliError(f"无法读取 {d / 'items.json'}:drafts 必须是数组")
+    n = extract.merge_drafts(data, extract.drafts_from_ledger(ledger))
+    _write_json(d / "items.json", data)
+    print(f"新增草稿 {n} 条到 items.json 的 drafts 段;补齐 steps / expect / verify 后挪进 items"); return 0
 
 def build_parser():
     p = argparse.ArgumentParser(prog="acc", description="验收台:条目生成、自测回写、同步与闸门")
     p.add_argument("--dir", help="acceptance 目录(默认 <git 根>/docs/acceptance,或 ACC_DIR)")
-    sub = p.add_subparsers(dest="cmd", required=True)
-    sub.add_parser("validate", help="校验 items.json").set_defaults(fn=cmd_validate)
+    s = p.add_subparsers(dest="cmd", required=True)
+    a = s.add_parser("init", help="铺目录与模板"); a.add_argument("--project", required=True); a.add_argument("--force", action="store_true"); a.set_defaults(fn=cmd_init)
+    s.add_parser("validate", help="校验 items.json").set_defaults(fn=cmd_validate)
+    a = s.add_parser("build", help="生成 02 / 03 / board.html"); a.add_argument("--with-state", action="store_true"); a.set_defaults(fn=cmd_build)
+    a = s.add_parser("publish", help="发布说明 / 回填 Artifact 地址"); a.add_argument("--url"); a.set_defaults(fn=cmd_publish)
+    a = s.add_parser("import-json", help="导入旧版 acceptance-items.json"); a.add_argument("path"); a.add_argument("--project")
+    for k in ("title-03", "verify-legend", "order-note", "json-name"): a.add_argument(f"--{k}", dest=k.replace("-", "_"))
+    a.add_argument("--allow-vague", action="store_true"); a.set_defaults(fn=cmd_import_json)
+    a = s.add_parser("selftest", help="写开发自测"); a.add_argument("id"); a.add_argument("--status", required=True, choices=state.SELFTEST_STATUSES)
+    a.add_argument("--build"); a.add_argument("--note"); a.add_argument("--evidence", action="append"); a.add_argument("--url", action="append"); a.add_argument("--path", action="append"); a.add_argument("--by", default="dev"); a.set_defaults(fn=cmd_selftest)
+    a = s.add_parser("status", help="四列进度"); a.add_argument("--milestone"); a.add_argument("--json", action="store_true"); a.set_defaults(fn=cmd_status)
+    a = s.add_parser("failing", help="不通过 / 阻塞的条目"); a.add_argument("--json", action="store_true"); a.set_defaults(fn=cmd_failing)
+    a = s.add_parser("gate", help="里程碑闸门检查"); a.add_argument("milestone"); a.set_defaults(fn=cmd_gate)
+    a = s.add_parser("push", help="生成推送清单 / 标记已推送"); a.add_argument("--done", action="store_true"); a.set_defaults(fn=cmd_push)
+    s.add_parser("pull", help="吸收拉取结果").set_defaults(fn=cmd_pull)
+    a = s.add_parser("extract", help="从 Foreman 清单导出草稿"); a.add_argument("--ledger"); a.set_defaults(fn=cmd_extract)
     return p
 
 def main(argv=None):
     args = build_parser().parse_args(argv)
-    return args.fn(args)
+    try: return args.fn(args)
+    except CliError as e: print(f"✗ {e}"); return 1
+    except (OSError, ValueError) as e: print(f"✗ {e}"); return 1  # 兜底:状态文件损坏 / 写入失败等,不吐 traceback
 
-if __name__ == "__main__":
-    sys.exit(main())
+if __name__ == "__main__": sys.exit(main())
