@@ -1,24 +1,34 @@
 """本地状态:state/<collection>.json 是真相源,Artifact db 是同步目标。"""
-import difflib, json, re
+import difflib, json, os, re
 from datetime import datetime
 from pathlib import Path
 
 COLLECTIONS = ("selftests", "verdicts", "signoffs", "config", "audits")
 SELFTEST_STATUSES = ("dev_pass", "dev_fail", "in_progress")
 SECRET_PATTERNS = [re.compile(p) for p in (r"\bsk-[A-Za-z0-9]{8,}", r"\bAKIA[0-9A-Z]{16}\b",
-                                           r"(?i)\b(secret|password|passwd|token|api[_-]?key)\s*[=:]\s*\S+")]
+                                           r"(?i)(secret|password|passwd|token|api[_-]?key)\s*[=:]\s*\S+")]
 
 def now() -> str: return datetime.now().astimezone().isoformat(timespec="seconds")
 
 def _path(acc_dir: Path, name: str) -> Path: return Path(acc_dir) / "state" / f"{name}.json"
 
-def load(acc_dir, name) -> dict:
+def load(acc_dir, name):
     p = _path(acc_dir, name)
-    return json.loads(p.read_text(encoding="utf-8")) if p.exists() else ({} if name != "outbox" else [])
+    if not p.exists(): return {} if name != "outbox" else []
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+        if name == "outbox":
+            if not isinstance(data, list): raise ValueError("应为列表")
+        else:
+            if not isinstance(data, dict): raise ValueError("应为对象")
+        return data
+    except (json.JSONDecodeError, ValueError) as e: raise ValueError(f"状态文件损坏:{p}:{e}")
 
 def save(acc_dir, name, docs):
     p = _path(acc_dir, name); p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(json.dumps(docs, ensure_ascii=False, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+    tmp = p.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(docs, ensure_ascii=False, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+    os.replace(tmp, p)
 
 def load_all(acc_dir) -> dict: return {c: load(acc_dir, c) for c in COLLECTIONS}
 
@@ -31,9 +41,15 @@ def outbox_add(acc_dir, collection, doc_id):
 def screen_secrets(*texts):
     for t in texts:
         for pat in SECRET_PATTERNS:
-            if t and pat.search(t): raise ValueError(f"文本疑似含密钥({pat.pattern}),拒绝写入:{t[:40]}…")
+            if t and pat.search(t): raise ValueError(f"文本疑似含密钥(命中 {pat.pattern}),拒绝写入")
 
 def record_selftest(acc_dir, data, item_id, status, build, note, evidence, by="dev") -> dict:
+    if evidence is None: evidence = []
+    if not isinstance(evidence, list): raise ValueError("evidence 必须是列表")
+    for n, e in enumerate(evidence):
+        if not isinstance(e, dict): raise ValueError(f"evidence 第 {n} 项必须是对象")
+        for k in ("text", "url", "path"):
+            if k in e and not isinstance(e[k], str): raise ValueError(f"evidence 第 {n} 项的 {k} 必须是字符串")
     ids = [i["id"] for i in data["items"]]
     if item_id not in ids:
         near = difflib.get_close_matches(item_id, ids, n=3, cutoff=0.5)

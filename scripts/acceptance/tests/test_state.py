@@ -35,11 +35,56 @@ class SelftestTests(StateBase):
         with self.assertRaises(ValueError): state.record_selftest(self.tmp, self.d, "G-01", "passed", "a", "", [])
 
     def test_secret_like_text_rejected(self):
-        for bad in ("token sk-abcdef0123456789", "AKIAABCDEFGHIJKLMNOP", "password=hunter2"):
+        for bad in ("token sk-abcdef0123456789", "AKIAABCDEFGHIJKLMNOP", "password=hunter2", "my_token=abc"):
             with self.assertRaises(ValueError, msg=bad):
                 state.record_selftest(self.tmp, self.d, "G-01", "dev_pass", "a", bad, [])
         with self.assertRaises(ValueError):
             state.record_selftest(self.tmp, self.d, "G-01", "dev_pass", "a", "", [{"text": "secret=xyz"}])
+
+    def test_evidence_none_treated_as_empty(self):
+        doc = state.record_selftest(self.tmp, self.d, "G-01", "dev_pass", "a", "note", None)
+        self.assertEqual(doc["evidence"], [])
+
+    def test_evidence_not_list_rejected(self):
+        with self.assertRaises(ValueError):
+            state.record_selftest(self.tmp, self.d, "G-01", "dev_pass", "a", "", "string")
+
+    def test_evidence_non_dict_item_rejected(self):
+        with self.assertRaises(ValueError):
+            state.record_selftest(self.tmp, self.d, "G-01", "dev_pass", "a", "", ["x"])
+
+    def test_evidence_non_string_field_rejected(self):
+        with self.assertRaises(ValueError):
+            state.record_selftest(self.tmp, self.d, "G-01", "dev_pass", "a", "", [{"text": 5}])
+
+class StateFileTests(StateBase):
+    def test_corrupt_json_raises(self):
+        (self.tmp / "state").mkdir(parents=True, exist_ok=True)
+        (self.tmp / "state" / "selftests.json").write_text("{", encoding="utf-8")
+        with self.assertRaises(ValueError) as cm:
+            state.load(self.tmp, "selftests")
+        self.assertIn("状态文件损坏", str(cm.exception))
+
+    def test_wrong_container_type_in_selftests_raises(self):
+        (self.tmp / "state").mkdir(parents=True, exist_ok=True)
+        (self.tmp / "state" / "selftests.json").write_text("[]", encoding="utf-8")
+        with self.assertRaises(ValueError) as cm:
+            state.load(self.tmp, "selftests")
+        self.assertIn("状态文件损坏", str(cm.exception))
+
+    def test_wrong_container_type_in_outbox_raises(self):
+        (self.tmp / "state").mkdir(parents=True, exist_ok=True)
+        (self.tmp / "state" / "outbox.json").write_text("{}", encoding="utf-8")
+        with self.assertRaises(ValueError) as cm:
+            state.load(self.tmp, "outbox")
+        self.assertIn("状态文件损坏", str(cm.exception))
+
+    def test_save_no_tmp_file_remains(self):
+        state.save(self.tmp, "selftests", {"test": {}})
+        tmp_file = self.tmp / "state" / "selftests.json.tmp"
+        self.assertFalse(tmp_file.exists())
+        on_disk = json.loads((self.tmp / "state" / "selftests.json").read_text(encoding="utf-8"))
+        self.assertEqual(on_disk, {"test": {}})
 
 class StatusTests(StateBase):
     def st(self, **k):
