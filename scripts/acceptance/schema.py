@@ -1,5 +1,5 @@
 """items.json 的读取、默认值与校验。零依赖。"""
-import json, re
+import json
 from pathlib import Path
 
 PRIORITIES = ("P0", "P1", "P2")
@@ -39,9 +39,12 @@ def _vague(data, words):
     for it in data["items"]:
         exp = it.get("expect")
         if not isinstance(exp, list): continue
-        for e in exp:
+        for i, e in enumerate(exp):
+            if not isinstance(e, str):
+                out.append(f'{it.get("id")}: expect 第 {i} 项必须是字符串')
+                continue
             for w in words:
-                if re.search(w, e): out.append(f'{it.get("id")}: expect 含不可观测词「{w}」:{e}')
+                if w in e: out.append(f'{it.get("id")}: expect 含不可观测词「{w}」:{e}')
     return out
 
 def warnings(data: dict, allow_vague: bool = False) -> list[str]:
@@ -49,17 +52,41 @@ def warnings(data: dict, allow_vague: bool = False) -> list[str]:
 
 def validate(data: dict, allow_vague: bool = False) -> list[str]:
     errs: list[str] = []
-    mods = {m["id"] for m in data["modules"]}
-    mss = {m["id"] for m in data["milestones"]}
+    # Build module/milestone id sets safely
+    mods = set()
+    for i, m in enumerate(data.get("modules") or []):
+        mid = m.get("id")
+        if mid is None:
+            errs.append(f"modules[{i}]: 缺 id")
+        else:
+            mods.add(mid)
+    mss = set()
+    for i, m in enumerate(data.get("milestones") or []):
+        mid = m.get("id")
+        if mid is None:
+            errs.append(f"milestones[{i}]: 缺 id")
+        else:
+            mss.add(mid)
     seen: set[str] = set()
-    for it in data["items"]:
+    for it in data.get("items") or []:
         iid = it.get("id") or "<无 id>"
+        # Check id is a string
+        if not isinstance(it.get("id"), str):
+            errs.append(f"items 条目: id 必须是字符串")
+            continue
         if iid in seen: errs.append(f"{iid}: id 重复")
         seen.add(iid)
         for key in ("title", "desc"):
             if not it.get(key): errs.append(f"{iid}: {key} 为空")
-        if it.get("module") not in mods: errs.append(f"{iid}: module「{it.get('module')}」未在 modules 登记")
-        if it.get("milestone") not in mss: errs.append(f"{iid}: milestone「{it.get('milestone')}」未在 milestones 登记")
+        # Check module and milestone are strings
+        mod = it.get("module")
+        if not isinstance(mod, str):
+            errs.append(f"{iid}: module 必须是字符串")
+        elif mod not in mods: errs.append(f"{iid}: module「{mod}」未在 modules 登记")
+        mst = it.get("milestone")
+        if not isinstance(mst, str):
+            errs.append(f"{iid}: milestone 必须是字符串")
+        elif mst not in mss: errs.append(f"{iid}: milestone「{mst}」未在 milestones 登记")
         if it.get("priority") not in PRIORITIES: errs.append(f"{iid}: priority 必须是 P0/P1/P2")
         if it.get("origin") not in ORIGINS: errs.append(f"{iid}: origin 必须是 {'/'.join(ORIGINS)}")
         for key in ITEM_LIST_FIELDS:
@@ -69,13 +96,15 @@ def validate(data: dict, allow_vague: bool = False) -> list[str]:
         for key in ("files",):
             if not isinstance(it.get(key), list): errs.append(f"{iid}: {key} 必须是列表")
     cseen: set[str] = set()
-    for c in data["config"]:
+    for c in data.get("config") or []:
         cid = c.get("id") or "<无 id>"
         if cid in cseen: errs.append(f"{cid}: 配置待办 id 重复")
         cseen.add(cid)
         if c.get("milestone") not in mss: errs.append(f"{cid}: milestone「{c.get('milestone')}」未在 milestones 登记")
-    for ms in data["milestones"]:
+    for ms in data.get("milestones") or []:
+        mid = ms.get("id")
+        if mid is None: continue  # Already reported above
         for a in ms.get("after", []):
-            if a not in mss: errs.append(f"里程碑 {ms['id']}: after 引用了未登记的 {a}")
+            if a not in mss: errs.append(f"里程碑 {mid}: after 引用了未登记的 {a}")
     if not allow_vague: errs += _vague(data, FORBIDDEN_WORDS)
     return errs

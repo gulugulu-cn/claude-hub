@@ -6,7 +6,12 @@ import locate, schema
 
 def cmd_validate(args):
     d = locate.acceptance_dir(args.dir)
-    data = schema.load_items(d / "items.json")
+    path = d / "items.json"
+    try:
+        data = schema.load_items(path)
+    except (OSError, ValueError) as e:
+        print(f"✗ 无法读取 {path}:{e}")
+        return 1
     errs = schema.validate(data)
     for e in errs: print("✗", e)
     for w in schema.warnings(data): print("△", w)

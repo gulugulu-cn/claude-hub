@@ -16,3 +16,6 @@ HubKit/.build/
 # 发布包。dmg 走 GitHub Release，不进仓库。
 release/
 dist/
+
+# Python 字节码
+__pycache__/

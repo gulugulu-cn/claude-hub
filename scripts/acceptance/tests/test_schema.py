@@ -1,7 +1,7 @@
-import json, sys, unittest
+import json, sys, unittest, tempfile, io
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-import schema
+import schema, cli
 
 FIX = Path(__file__).parent / "fixtures" / "mini" / "items.json"
 
@@ -76,6 +76,63 @@ class ValidateTests(unittest.TestCase):
         self.d["config"].append(dict(self.d["config"][0]))
         errs = schema.validate(self.d)
         self.assertTrue(any("C-01" in e and "重复" in e for e in errs), errs)
+
+    def test_missing_module_id(self):
+        self.d["modules"].append({"name": "X", "desc": "test"})
+        errs = schema.validate(self.d)
+        self.assertTrue(any("缺 id" in e and "modules" in e for e in errs), errs)
+
+    def test_missing_milestone_id(self):
+        self.d["milestones"].append({"name": "M9", "desc": "test"})
+        errs = schema.validate(self.d)
+        self.assertTrue(any("缺 id" in e and "milestones" in e for e in errs), errs)
+
+    def test_non_string_expect_element(self):
+        self.d["items"][0]["expect"].append(123)
+        errs = schema.validate(self.d)
+        self.assertTrue(any("G-01" in e and "字符串" in e for e in errs), errs)
+
+    def test_non_string_item_id(self):
+        self.d["items"][0]["id"] = 123
+        errs = schema.validate(self.d)
+        self.assertTrue(any("字符串" in e and "id" in e for e in errs), errs)
+
+    def test_non_string_module(self):
+        self.d["items"][1]["module"] = 123
+        errs = schema.validate(self.d)
+        self.assertTrue(any("H-01" in e and "字符串" in e and "module" in e for e in errs), errs)
+
+    def test_non_string_milestone(self):
+        self.d["items"][0]["milestone"] = 123
+        errs = schema.validate(self.d)
+        self.assertTrue(any("G-01" in e and "字符串" in e and "milestone" in e for e in errs), errs)
+
+class CliTests(unittest.TestCase):
+    def test_validate_missing_items_json(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            old_stdout = sys.stdout
+            sys.stdout = io.StringIO()
+            try:
+                ret = cli.main(["--dir", tmpdir, "validate"])
+                output = sys.stdout.getvalue()
+            finally:
+                sys.stdout = old_stdout
+            self.assertEqual(ret, 1)
+            self.assertIn("无法读取", output)
+
+    def test_validate_invalid_json(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            items_file = Path(tmpdir) / "items.json"
+            items_file.write_text("{", encoding="utf-8")
+            old_stdout = sys.stdout
+            sys.stdout = io.StringIO()
+            try:
+                ret = cli.main(["--dir", tmpdir, "validate"])
+                output = sys.stdout.getvalue()
+            finally:
+                sys.stdout = old_stdout
+            self.assertEqual(ret, 1)
+            self.assertIn("无法读取", output)
 
 if __name__ == "__main__":
     unittest.main()
