@@ -8,6 +8,34 @@ FORBIDDEN_WORDS = ["体验良好", "流畅", "符合预期", "没问题"]
 WARN_WORDS = ["正常"]
 ITEM_LIST_FIELDS = ("steps", "expect", "verify")
 
+def structure_errors(raw) -> list[str]:
+    """Check container shapes before apply_defaults. Return list of error messages or empty."""
+    errs = []
+    # Top-level must be dict
+    if not isinstance(raw, dict):
+        errs.append("items.json 顶层必须是 JSON 对象")
+        return errs  # Can't proceed if top level is invalid
+    # Check each container key
+    for key in ("modules", "milestones", "items", "config", "drafts"):
+        val = raw.get(key)
+        if val is None: continue  # Optional
+        if not isinstance(val, list):
+            errs.append(f"{key} 必须是列表")
+            continue
+        # Check each entry in the list
+        for i, entry in enumerate(val):
+            if not isinstance(entry, dict):
+                errs.append(f"{key}[{i}]: 必须是对象")
+    # Check milestone.after structure
+    milestones = raw.get("milestones")
+    if isinstance(milestones, list):
+        for i, ms in enumerate(milestones):
+            if isinstance(ms, dict):
+                after = ms.get("after")
+                if after is not None and not isinstance(after, list):
+                    errs.append(f"milestones[{i}]: after 必须是列表")
+    return errs
+
 def default_doc(project: str) -> dict:
     return {
         "title_03": f"{project} 功能点与验收标准",
@@ -33,8 +61,9 @@ def apply_defaults(data: dict) -> dict:
 def load_items(path: Path) -> dict:
     with open(path, encoding="utf-8") as f:
         raw = json.load(f)
-        if not isinstance(raw, dict):
-            raise ValueError("items.json 顶层必须是 JSON 对象")
+        errs = structure_errors(raw)
+        if errs:
+            raise ValueError("items.json 结构不合法:" + ";".join(errs))
         return apply_defaults(raw)
 
 def _vague(data, words):

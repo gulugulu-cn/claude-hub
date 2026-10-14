@@ -1,4 +1,4 @@
-import json, sys, unittest, tempfile, io
+import json, sys, unittest, tempfile, io, contextlib
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import schema, cli
@@ -21,6 +21,28 @@ class LoadTests(unittest.TestCase):
         d = schema.apply_defaults(d)
         self.assertEqual(d["doc"]["title_03"], "demo 功能点与验收标准")
         self.assertIn("验证方式", d["doc"]["verify_legend"])
+
+class StructureTests(unittest.TestCase):
+    def test_structure_errors_all_cases(self):
+        raw = {
+            "milestones": ["x"],
+            "items": ["x"],
+            "modules": 5,
+            "milestones": [{"id": "M0", "after": 5}]
+        }
+        errs = schema.structure_errors(raw)
+        # Should report: items[0] not dict, modules not list, milestones[0].after not list
+        self.assertTrue(any("items[0]: 必须是对象" in e for e in errs), errs)
+        self.assertTrue(any("modules 必须是列表" in e for e in errs), errs)
+        self.assertTrue(any("milestones[0]: after 必须是列表" in e for e in errs), errs)
+
+    def test_structure_errors_valid_fixture(self):
+        d = schema.load_items(FIX)
+        # Reload the raw JSON to test structure_errors
+        with open(FIX) as f:
+            raw = json.load(f)
+        errs = schema.structure_errors(raw)
+        self.assertEqual(errs, [])
 
 class ValidateTests(unittest.TestCase):
     def setUp(self):
@@ -192,6 +214,36 @@ class CliTests(unittest.TestCase):
                 sys.stdout = old_stdout
             self.assertEqual(ret, 1)
             self.assertIn("无法读取", output)
+
+    def test_validate_items_not_list(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            items_file = Path(tmpdir) / "items.json"
+            items_file.write_text('{"items":["x"]}', encoding="utf-8")
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                ret = cli.main(["--dir", tmpdir, "validate"])
+            self.assertEqual(ret, 1)
+            self.assertIn("无法读取", out.getvalue())
+            self.assertIn("items[0]: 必须是对象", out.getvalue())
+
+    def test_validate_modules_not_list(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            items_file = Path(tmpdir) / "items.json"
+            items_file.write_text('{"modules":5}', encoding="utf-8")
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                ret = cli.main(["--dir", tmpdir, "validate"])
+            self.assertEqual(ret, 1)
+            self.assertIn("无法读取", out.getvalue())
+            self.assertIn("modules 必须是列表", out.getvalue())
+
+    def test_validate_milestone_after_not_list(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            items_file = Path(tmpdir) / "items.json"
+            items_file.write_text('{"milestones":[{"id":"M0","after":5}]}', encoding="utf-8")
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                ret = cli.main(["--dir", tmpdir, "validate"])
+            self.assertEqual(ret, 1)
+            self.assertIn("无法读取", out.getvalue())
+            self.assertIn("milestones[0]: after 必须是列表", out.getvalue())
 
 if __name__ == "__main__":
     unittest.main()
