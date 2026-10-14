@@ -32,11 +32,15 @@ def apply_defaults(data: dict) -> dict:
 
 def load_items(path: Path) -> dict:
     with open(path, encoding="utf-8") as f:
-        return apply_defaults(json.load(f))
+        raw = json.load(f)
+        if not isinstance(raw, dict):
+            raise ValueError("items.json 顶层必须是 JSON 对象")
+        return apply_defaults(raw)
 
 def _vague(data, words):
     out = []
-    for it in data["items"]:
+    for it in data.get("items") or []:
+        if not isinstance(it, dict): continue
         exp = it.get("expect")
         if not isinstance(exp, list): continue
         for i, e in enumerate(exp):
@@ -55,24 +59,37 @@ def validate(data: dict, allow_vague: bool = False) -> list[str]:
     # Build module/milestone id sets safely
     mods = set()
     for i, m in enumerate(data.get("modules") or []):
+        if not isinstance(m, dict):
+            errs.append(f"modules[{i}]: 必须是对象")
+            continue
         mid = m.get("id")
         if mid is None:
             errs.append(f"modules[{i}]: 缺 id")
+        elif not isinstance(mid, str):
+            errs.append(f"modules[{i}]: id 必须是字符串")
         else:
             mods.add(mid)
     mss = set()
     for i, m in enumerate(data.get("milestones") or []):
+        if not isinstance(m, dict):
+            errs.append(f"milestones[{i}]: 必须是对象")
+            continue
         mid = m.get("id")
         if mid is None:
             errs.append(f"milestones[{i}]: 缺 id")
+        elif not isinstance(mid, str):
+            errs.append(f"milestones[{i}]: id 必须是字符串")
         else:
             mss.add(mid)
     seen: set[str] = set()
-    for it in data.get("items") or []:
+    for n, it in enumerate(data.get("items") or []):
+        if not isinstance(it, dict):
+            errs.append(f"items[{n}]: 必须是对象")
+            continue
         iid = it.get("id") or "<无 id>"
         # Check id is a string
         if not isinstance(it.get("id"), str):
-            errs.append(f"items 条目: id 必须是字符串")
+            errs.append(f"items[{n}]: id 必须是字符串")
             continue
         if iid in seen: errs.append(f"{iid}: id 重复")
         seen.add(iid)
@@ -96,15 +113,27 @@ def validate(data: dict, allow_vague: bool = False) -> list[str]:
         for key in ("files",):
             if not isinstance(it.get(key), list): errs.append(f"{iid}: {key} 必须是列表")
     cseen: set[str] = set()
-    for c in data.get("config") or []:
-        cid = c.get("id") or "<无 id>"
+    for n, c in enumerate(data.get("config") or []):
+        if not isinstance(c, dict):
+            errs.append(f"config[{n}]: 必须是对象")
+            continue
+        cid = c.get("id")
+        if not isinstance(cid, str):
+            errs.append(f"config[{n}]: id 必须是字符串")
+            continue
         if cid in cseen: errs.append(f"{cid}: 配置待办 id 重复")
         cseen.add(cid)
-        if c.get("milestone") not in mss: errs.append(f"{cid}: milestone「{c.get('milestone')}」未在 milestones 登记")
+        cms = c.get("milestone")
+        if not isinstance(cms, str):
+            errs.append(f"{cid}: milestone 必须是字符串")
+        elif cms not in mss: errs.append(f"{cid}: milestone「{cms}」未在 milestones 登记")
     for ms in data.get("milestones") or []:
+        if not isinstance(ms, dict): continue  # Already reported above
         mid = ms.get("id")
         if mid is None: continue  # Already reported above
-        for a in ms.get("after", []):
-            if a not in mss: errs.append(f"里程碑 {mid}: after 引用了未登记的 {a}")
+        for n, a in enumerate(ms.get("after", []) or []):
+            if not isinstance(a, str):
+                errs.append(f"里程碑 {mid}: after 第 {n} 项必须是字符串")
+            elif a not in mss: errs.append(f"里程碑 {mid}: after 引用了未登记的 {a}")
     if not allow_vague: errs += _vague(data, FORBIDDEN_WORDS)
     return errs

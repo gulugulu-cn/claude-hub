@@ -107,6 +107,51 @@ class ValidateTests(unittest.TestCase):
         errs = schema.validate(self.d)
         self.assertTrue(any("G-01" in e and "字符串" in e and "milestone" in e for e in errs), errs)
 
+    def test_non_dict_module(self):
+        self.d["modules"].append("not a dict")
+        errs = schema.validate(self.d)
+        self.assertTrue(any("必须是对象" in e and "modules" in e for e in errs), errs)
+
+    def test_non_string_module_id(self):
+        self.d["modules"][0]["id"] = ["list"]
+        errs = schema.validate(self.d)
+        self.assertTrue(any("必须是字符串" in e and "modules" in e and "id" in e for e in errs), errs)
+
+    def test_non_dict_milestone(self):
+        self.d["milestones"].append("not a dict")
+        errs = schema.validate(self.d)
+        self.assertTrue(any("必须是对象" in e and "milestones" in e for e in errs), errs)
+
+    def test_non_string_milestone_id(self):
+        self.d["milestones"][0]["id"] = 123
+        errs = schema.validate(self.d)
+        self.assertTrue(any("必须是字符串" in e and "milestones" in e and "id" in e for e in errs), errs)
+
+    def test_non_dict_item(self):
+        self.d["items"].append("not a dict")
+        errs = schema.validate(self.d)
+        self.assertTrue(any("必须是对象" in e and "items" in e for e in errs), errs)
+
+    def test_non_dict_config(self):
+        self.d["config"].append(123)
+        errs = schema.validate(self.d)
+        self.assertTrue(any("必须是对象" in e and "config" in e for e in errs), errs)
+
+    def test_non_string_config_id(self):
+        self.d["config"][0]["id"] = {"nested": "dict"}
+        errs = schema.validate(self.d)
+        self.assertTrue(any("必须是字符串" in e and "config" in e and "id" in e for e in errs), errs)
+
+    def test_non_string_config_milestone(self):
+        self.d["config"][0]["milestone"] = []
+        errs = schema.validate(self.d)
+        self.assertTrue(any("必须是字符串" in e and "C-01" in e and "milestone" in e for e in errs), errs)
+
+    def test_non_string_milestone_after_element(self):
+        self.d["milestones"][1]["after"] = ["M0", 123]
+        errs = schema.validate(self.d)
+        self.assertTrue(any("必须是字符串" in e and "after" in e and "M1" in e for e in errs), errs)
+
 class CliTests(unittest.TestCase):
     def test_validate_missing_items_json(self):
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -124,6 +169,20 @@ class CliTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmpdir:
             items_file = Path(tmpdir) / "items.json"
             items_file.write_text("{", encoding="utf-8")
+            old_stdout = sys.stdout
+            sys.stdout = io.StringIO()
+            try:
+                ret = cli.main(["--dir", tmpdir, "validate"])
+                output = sys.stdout.getvalue()
+            finally:
+                sys.stdout = old_stdout
+            self.assertEqual(ret, 1)
+            self.assertIn("无法读取", output)
+
+    def test_validate_non_object_json(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            items_file = Path(tmpdir) / "items.json"
+            items_file.write_text("[]", encoding="utf-8")
             old_stdout = sys.stdout
             sys.stdout = io.StringIO()
             try:
