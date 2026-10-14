@@ -1,0 +1,81 @@
+import json, sys, unittest
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import schema
+
+FIX = Path(__file__).parent / "fixtures" / "mini" / "items.json"
+
+class LoadTests(unittest.TestCase):
+    def test_load_fills_defaults(self):
+        d = schema.load_items(FIX)
+        h = next(i for i in d["items"] if i["id"] == "H-01")
+        self.assertEqual(h["files"], [])
+        self.assertIsNone(h["check"])
+        self.assertEqual(h["origin"], "prd")
+        self.assertEqual(h["evidence"], [])
+        self.assertEqual(d["doc"]["title_03"], "demo 功能点与验收标准")
+
+    def test_load_default_doc_when_missing(self):
+        d = schema.load_items(FIX)
+        d.pop("doc")
+        d = schema.apply_defaults(d)
+        self.assertEqual(d["doc"]["title_03"], "demo 功能点与验收标准")
+        self.assertIn("验证方式", d["doc"]["verify_legend"])
+
+class ValidateTests(unittest.TestCase):
+    def setUp(self):
+        self.d = schema.load_items(FIX)
+
+    def test_fixture_is_valid(self):
+        self.assertEqual(schema.validate(self.d), [])
+
+    def test_duplicate_id(self):
+        self.d["items"].append(dict(self.d["items"][0]))
+        errs = schema.validate(self.d)
+        self.assertTrue(any("G-01" in e and "重复" in e for e in errs), errs)
+
+    def test_unknown_milestone_and_module(self):
+        self.d["items"][0]["milestone"] = "M9"
+        self.d["items"][1]["module"] = "ZZ"
+        errs = schema.validate(self.d)
+        self.assertTrue(any("G-01" in e and "milestone" in e and "M9" in e for e in errs), errs)
+        self.assertTrue(any("H-01" in e and "module" in e and "ZZ" in e for e in errs), errs)
+
+    def test_empty_steps_expect_verify(self):
+        self.d["items"][0]["steps"] = []
+        self.d["items"][1]["expect"] = []
+        self.d["items"][2]["verify"] = []
+        errs = schema.validate(self.d)
+        for key, iid in (("steps", "G-01"), ("expect", "H-01"), ("verify", "U-W01")):
+            self.assertTrue(any(iid in e and key in e for e in errs), (key, errs))
+
+    def test_forbidden_words_in_expect(self):
+        self.d["items"][0]["expect"].append("两类回复都符合预期")
+        errs = schema.validate(self.d)
+        self.assertTrue(any("G-01" in e and "不可观测词" in e and "符合预期" in e for e in errs), errs)
+        self.assertEqual(schema.validate(self.d, allow_vague=True), [])
+        self.assertTrue(any("符合预期" in w for w in schema.warnings(self.d, allow_vague=True)))
+
+    def test_zhengchang_is_warning_not_error(self):
+        self.d["items"][0]["expect"].append("bot 收发正常")
+        self.assertEqual(schema.validate(self.d), [])
+        ws = schema.warnings(self.d)
+        self.assertTrue(any("G-01" in w and "正常" in w for w in ws), ws)
+
+    def test_verify_must_be_list(self):
+        self.d["items"][0]["verify"] = "单测"
+        errs = schema.validate(self.d)
+        self.assertTrue(any("G-01" in e and "verify" in e and "列表" in e for e in errs), errs)
+
+    def test_bad_priority(self):
+        self.d["items"][0]["priority"] = "P5"
+        errs = schema.validate(self.d)
+        self.assertTrue(any("G-01" in e and "priority" in e for e in errs), errs)
+
+    def test_config_duplicate_id(self):
+        self.d["config"].append(dict(self.d["config"][0]))
+        errs = schema.validate(self.d)
+        self.assertTrue(any("C-01" in e and "重复" in e for e in errs), errs)
+
+if __name__ == "__main__":
+    unittest.main()
