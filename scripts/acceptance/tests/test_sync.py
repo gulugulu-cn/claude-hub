@@ -178,5 +178,30 @@ class PullTests(SyncBase):
         self.assertIn("verdicts/G-01", sync.versions(self.tmp))
         # Second collection: file still exists (skipped)
         self.assertTrue((mdir / "M0.json").exists())
+    def test_versions_saved_before_unlink_even_if_later_collection_fails(self):
+        self.put("config", "C-01", {"id": "C-01", "data": {"provided": True, "at": "2026-10-14T20:00:00+08:00"}, "version": 7})
+        self.put("verdicts", "G-01", {"id": "G-01", "data": {"status": "pass", "at": "2026-10-14T20:00:00+08:00"}, "version": 3})
+        real_save = state.save
+        def boom(acc_dir, name, docs):
+            if name == "verdicts": raise OSError("磁盘满")
+            return real_save(acc_dir, name, docs)
+        state.save = boom
+        try:
+            with self.assertRaises(OSError):
+                sync.absorb_pull(self.tmp, self.tmp / "state" / "_pull")
+        finally:
+            state.save = real_save
+        # config(按字母序先处理)已存盘、版本已记、文件已删
+        self.assertEqual(state.load(self.tmp, "config")["C-01"]["provided"], True)
+        self.assertEqual(sync.versions(self.tmp)["config/C-01"], 7)
+        self.assertFalse((self.tmp / "state" / "_pull" / "config" / "C-01.json").exists())
+        # verdicts 失败:文件仍在,本地未写
+        self.assertTrue((self.tmp / "state" / "_pull" / "verdicts" / "G-01.json").exists())
+        self.assertEqual(state.load(self.tmp, "verdicts"), {})
+    def test_newer_z_vs_offset(self):
+        # 12:00Z == 20:00+08:00 → 不更新;12:00:01Z 比 20:00+08:00 新 1 秒 → 更新
+        self.assertFalse(sync.newer({"at": "2026-10-14T12:00:00Z"}, {"at": "2026-10-14T20:00:00+08:00"}))
+        self.assertTrue(sync.newer({"at": "2026-10-14T12:00:01Z"}, {"at": "2026-10-14T20:00:00+08:00"}))
+        self.assertFalse(sync.newer({"at": "2026-10-14T20:00:00+08:00"}, {"at": "2026-10-14T12:00:01Z"}))
 
 if __name__ == "__main__": unittest.main()
