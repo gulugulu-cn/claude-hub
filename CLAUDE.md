@@ -36,6 +36,7 @@ bash ~/Documents/code/claude-hub/scripts/setup-browser.sh
 | tmux-hub | skills/tmux-hub/SKILL.md | ✅ | — |
 | lanhu-design-viewer | skills/lanhu-design-viewer/SKILL.md | ✅ | — |
 | new-project | skills/new-project/SKILL.md | ✅ | — |
+| acceptance-board | skills/acceptance-board/SKILL.md | ✅ 符号链接 | 按需安装到各项目 .claude/skills/ |
 
 ### 给其他项目安装 skill
 
@@ -226,3 +227,4 @@ cat /tmp/hub-signals/$CHANNEL.result
 | "新建项目 xxx" / "建仓" | `bash scripts/new-project.sh`（/new-project skill） |
 | "打开浏览器看 xxx" | 启动浏览器双引擎 |
 | "项目列表" | `bash scripts/welcome.sh` |
+| "给 xxx 生成验收标准" / "验收 xxx" | /acceptance-board skill(acc init → 推导条目 → build → publish) |
