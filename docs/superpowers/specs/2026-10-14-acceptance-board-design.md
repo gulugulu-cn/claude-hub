@@ -181,3 +181,11 @@ Artifact 侧权限规则沿用 artux：selftests / audits `write: owner`；verdi
 5. **Artifact 每项目一个**（推荐，权限与数据隔离简单），还是一个总台切项目？
 
 确认后的实现顺序：第一期（含 artux 条目迁移）→ 写 writing-plans 计划 → 第二期。
+
+## 9. 实施修正（第一期计划时确定）
+
+- **手写源改为 `items.json`**，不再有 items.yaml → items.json 两步。系统 Python 3.14 与 hub `.venv` 都没有 PyYAML，零依赖优先；Claude 用 Edit 改 JSON 没有障碍，artux 现有文件本来就是 JSON。`acc build` 只校验并生成 md / html，不再生成 json。
+- **artux 136 条不进 hub 仓库**：claude-hub 是公开仓库，artux 条目含租户 id、实例 id、内部架构。单元测试用合成小样本；与 artux 现有 02/03 文档的逐字节对照作为本机一次性验证步骤，不提交 fixture。
+- **`acc build --with-state`**：把本地 `state/*.json` 一并注入 board.html，离线打开的板子显示本地真相（也是本机 Chrome 自测「证据不足」渲染的途径）。
+- **`acc extract`** 读 Foreman 现有 ledger（`~/Library/Application Support/claude-hub/acceptance/<path>.json`）里的原话抽取条目，导出到 items.json 的 `drafts` 段。
+- 第一期不改 `projects.yaml`；`acceptance_dir` 登记随第二期 Foreman 读取一起做。目录定位：`--dir` / 环境变量 `ACC_DIR` / 默认 `<git 根>/docs/acceptance`。
