@@ -25,4 +25,13 @@ class ExtractTests(unittest.TestCase):
         self.assertEqual(extract.merge_drafts(data, extract.drafts_from_ledger(LEDGER)), 1)
         self.assertEqual(len(data["drafts"]), 2)
 
+    def test_malformed_shapes(self):
+        self.assertEqual(extract.drafts_from_ledger({"items": 5}), [])
+        self.assertEqual(extract.drafts_from_ledger({"items": ["x", 3, None]}), [])
+        ds = extract.drafts_from_ledger({"items": [
+            {"id": "a", "text": "A", "createdAt": "oops"}, {"id": "b", "text": "B", "createdAt": 1}]})
+        self.assertEqual([d["title"] for d in ds], ["A", "B"])
+        data = {"drafts": ["junk", None, {"id": "D-01", "source_id": "u2"}]}
+        self.assertEqual(extract.merge_drafts(data, extract.drafts_from_ledger(LEDGER)), 1)
+
 if __name__ == "__main__": unittest.main()

@@ -25,10 +25,26 @@ def _read_json(path):
     try: return json.loads(Path(path).read_text(encoding="utf-8"))
     except (OSError, ValueError) as e: raise CliError(f"无法读取 {path}:{e}")
 
-def _data(args):
+def _data(args, check=True):
     d = locate.acceptance_dir(args.dir); path = d / "items.json"
-    try: return d, schema.load_items(path)
+    try: data = schema.load_items(path)
     except (OSError, ValueError) as e: raise CliError(f"无法读取 {path}:{e}")
+    if check:  # 手改过的 items.json 缺字段时,别让下游 KeyError
+        errs = schema.validate(data)
+        if errs: raise CliError(f"items.json 校验不过({len(errs)} 个问题),先跑 acc validate:{errs[0]}")
+    return d, data
+
+NO_URL = "<先 acc publish --url>"
+
+def _board_url(d):
+    bj = Path(d) / "board.json"
+    if not bj.exists(): return NO_URL
+    try: bd = json.loads(bj.read_text(encoding="utf-8"))
+    except (OSError, ValueError): bd = None
+    url = bd.get("artifact_url") if isinstance(bd, dict) else None
+    if not isinstance(url, str) or not url:
+        print("△ board.json 不合法,忽略"); return NO_URL
+    return url
 
 def _state(d):
     try: return state.load_all(d)
@@ -58,13 +74,13 @@ def cmd_init(args):
     return 0
 
 def cmd_validate(args):
-    _, data = _data(args); errs = schema.validate(data)
+    _, data = _data(args, check=False); errs = schema.validate(data)
     for e in errs: print("✗", e)
     for w in schema.warnings(data): print("△", w)
     print(f"{'通过' if not errs else '失败'}:{len(data['items'])} 条,{len(errs)} 个问题"); return 1 if errs else 0
 
 def cmd_build(args):
-    d, data = _data(args); errs = schema.validate(data)
+    d, data = _data(args, check=False); errs = schema.validate(data)
     if errs:
         for e in errs: print("✗", e)
         print(f"校验失败,{len(errs)} 个问题,未生成"); return 1
@@ -82,8 +98,8 @@ def cmd_publish(args):
         d.mkdir(parents=True, exist_ok=True)
         _write_json(d / "board.json", {"artifact_url": args.url, "published_at": state.now(), "schema": 1})
         print(f"已记录验收台地址:{args.url}"); return 0
-    bj = d / "board.json"
-    print(PUBLISH_HELP); print("当前 board.json:", bj.read_text(encoding="utf-8").strip() if bj.exists() else "(无,首次发布)"); return 0
+    url = _board_url(d)
+    print(PUBLISH_HELP); print("当前验收台地址:", url if url != NO_URL else "(无,首次发布)"); return 0
 
 def cmd_import_json(args):
     d = locate.acceptance_dir(args.dir)
@@ -153,8 +169,10 @@ def cmd_push(args):
     d = locate.acceptance_dir(args.dir)
     if args.done: sync.mark_pushed(d); print("outbox 已清空"); return 0
     writes = sync.push_manifest(d)
-    if not writes: print("没有待推送的改动"); return 0
-    bj = d / "board.json"; url = _read_json(bj).get("artifact_url") if bj.exists() else "<先 acc publish --url>"
+    if not writes:
+        n = len(state.outbox(d))
+        print(f"△ outbox 有 {n} 条找不到对应文档,已忽略(acc push --done 可清空)" if n else "没有待推送的改动"); return 0
+    url = _board_url(d)
     batches = sync.chunks(writes, 50)
     print(f"共 {len(writes)} 个 doc,{len(batches)} 批。每批用 ArtifactData action=batch, url={url}, writes=如下;全部成功后执行 acc push --done")
     for k, b in enumerate(batches, 1): print(f"=== batch {k}/{len(batches)} ==="); print(json.dumps(b, ensure_ascii=False, indent=1))
@@ -170,11 +188,12 @@ def cmd_pull(args):
     return 0
 
 def cmd_extract(args):
-    d, data = _data(args)
+    d, data = _data(args, check=False)
     lp = Path(args.ledger) if args.ledger else extract.ledger_path_for(locate.git_root(d) or d.parent.parent)
     if not lp.exists(): print(f"没有 Foreman 清单:{lp}"); return 0
     ledger = _read_json(lp)
     if not isinstance(ledger, dict): raise CliError(f"无法读取 {lp}:顶层必须是对象")
+    if not isinstance(ledger.get("items", []), list): raise CliError("Foreman 清单格式不对:items 必须是列表")
     if not isinstance(data.get("drafts", []), list): raise CliError(f"无法读取 {d / 'items.json'}:drafts 必须是数组")
     n = extract.merge_drafts(data, extract.drafts_from_ledger(ledger))
     _write_json(d / "items.json", data)
@@ -206,5 +225,7 @@ def main(argv=None):
     try: return args.fn(args)
     except CliError as e: print(f"✗ {e}"); return 1
     except (OSError, ValueError) as e: print(f"✗ {e}"); return 1  # 兜底:状态文件损坏 / 写入失败等,不吐 traceback
+    except (KeyError, TypeError, AttributeError) as e:
+        print(f"✗ 内部错误:{type(e).__name__}: {e}(items.json 或 state 可能不合法,先跑 acc validate)"); return 1
 
 if __name__ == "__main__": sys.exit(main())

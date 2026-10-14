@@ -103,17 +103,51 @@ class CliTests(unittest.TestCase):
     def test_corrupt_state_no_traceback(self):
         run("init", "--project", "demo", cwd=self.tmp)
         (self.acc / "state" / "verdicts.json").write_text("{oops", encoding="utf-8")
-        for args in (("status",), ("failing",), ("build", "--with-state"), ("pull",)):
+        p = self.acc / "state" / "_pull" / "verdicts"; p.mkdir(parents=True)
+        (p / "G-01.json").write_text(json.dumps({"status": "pass", "at": "2026-10-14T21:00:00+08:00"}), encoding="utf-8")
+        for args in (("status",), ("failing",), ("build", "--with-state"), ("pull",), ("gate", "M0")):
             r = run(*args, cwd=self.tmp)
+            self.assertEqual(r.returncode, 1, args); self.assertIn("状态文件损坏", r.stdout + r.stderr, args)
             self.assertNotIn("Traceback", r.stderr, args)
-        self.assertEqual(run("status", cwd=self.tmp).returncode, 1)
 
     def test_pull_skipped_not_a_collection(self):
         run("init", "--project", "demo", cwd=self.tmp)
         p = self.acc / "state" / "_pull" / "verdicts"; p.mkdir(parents=True)
         (p / "bad.json").write_text("{nope", encoding="utf-8")
         r = run("pull", cwd=self.tmp); self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("△ 跳过", r.stdout)
+        self.assertFalse([l for l in r.stdout.splitlines() if l.startswith("_skipped")])
         self.assertNotIn("Traceback", r.stderr)
+
+    def test_invalid_items_stop_downstream(self):
+        run("init", "--project", "demo", cwd=self.tmp)
+        d = json.loads((self.acc / "items.json").read_text(encoding="utf-8")); d["items"][0].pop("milestone")
+        (self.acc / "items.json").write_text(json.dumps(d, ensure_ascii=False), encoding="utf-8")
+        for args in (("status",), ("failing",), ("gate", "M0"), ("selftest", "G-01", "--status", "in_progress")):
+            r = run(*args, cwd=self.tmp)
+            self.assertEqual(r.returncode, 1, args); self.assertIn("先跑 acc validate", r.stdout, args)
+            self.assertNotIn("Traceback", r.stderr, args)
+
+    def test_push_malformed_board_json(self):
+        run("init", "--project", "demo", cwd=self.tmp)
+        run("selftest", "G-01", "--status", "dev_pass", cwd=self.tmp)
+        for body in ("[1]", "{}"):
+            (self.acc / "board.json").write_text(body, encoding="utf-8")
+            r = run("push", cwd=self.tmp); self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIn("<先 acc publish --url>", r.stdout); self.assertNotIn("Traceback", r.stderr)
+            r = run("publish", cwd=self.tmp); self.assertEqual(r.returncode, 0); self.assertNotIn("Traceback", r.stderr)
+
+    def test_push_all_skipped(self):
+        run("init", "--project", "demo", cwd=self.tmp)
+        (self.acc / "state" / "outbox.json").write_text(json.dumps([{"collection": "selftests", "doc_id": "NOPE"}]), encoding="utf-8")
+        r = run("push", cwd=self.tmp); self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("△ outbox 有 1 条找不到对应文档", r.stdout)
+
+    def test_extract_bad_ledger(self):
+        run("init", "--project", "demo", cwd=self.tmp)
+        led = self.tmp / "ledger.json"; led.write_text('{"items": 5}', encoding="utf-8")
+        r = run("extract", "--ledger", str(led), cwd=self.tmp)
+        self.assertEqual(r.returncode, 1); self.assertIn("items 必须是列表", r.stdout); self.assertNotIn("Traceback", r.stderr)
 
     def test_extract_cmd(self):
         run("init", "--project", "demo", cwd=self.tmp)
