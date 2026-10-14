@@ -1,3 +1,6 @@
 #!/bin/bash
 # acceptance-board 入口。零依赖:只要 python3 ≥ 3.11。
+if ! python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3,11) else 1)' 2>/dev/null; then
+  echo "acc 需要 python3 ≥ 3.11(当前 $(python3 --version 2>&1))" >&2; exit 1
+fi
 exec python3 "$(cd "$(dirname "$0")" && pwd)/cli.py" "$@"

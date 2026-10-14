@@ -261,5 +261,53 @@ class CliTests(unittest.TestCase):
     def test_validate_milestone_after_null(self):
         self._run_bad('{"milestones":[{"id":"M0","after":null}]}', "milestones[0]: after 必须是列表")
 
+
+class FinalReviewValidateTests(unittest.TestCase):
+    def setUp(self):
+        self.d = schema.load_items(FIX)
+
+    def has(self, frag):
+        errs = schema.validate(self.d)
+        self.assertTrue(any(frag in e for e in errs), errs)
+
+    def test_defaults_generated_at_and_version(self):
+        raw = json.loads(FIX.read_text(encoding="utf-8")); raw.pop("generated_at", None); raw.pop("version", None)
+        d = schema.apply_defaults(raw)
+        self.assertRegex(d["generated_at"], r"^\d{4}-\d{2}-\d{2}$"); self.assertEqual(d["version"], "1.0")
+        self.assertEqual(schema.validate(d), [])
+
+    def test_env_doc_must_be_objects(self):
+        self.assertIn("env 必须是对象", schema.structure_errors({"env": "x"}))
+        self.assertIn("doc 必须是对象", schema.structure_errors({"doc": "x"}))
+        self.assertEqual(schema.structure_errors({"env": {}, "doc": {}}), [])
+
+    def test_text_fields_must_be_strings(self):
+        for k in ("title", "desc", "pre", "prd"):
+            d = schema.load_items(FIX); d["items"][0][k] = ["a"]
+            errs = schema.validate(d); self.assertTrue(any(f"{k} 必须是字符串" in e for e in errs), (k, errs))
+
+    def test_list_elements_must_be_strings(self):
+        for k in ("steps", "expect", "verify", "files"):
+            d = schema.load_items(FIX); d["items"][0][k] = [None] if k == "files" else d["items"][0][k] + [None]
+            errs = schema.validate(d); self.assertTrue(any(k in e and "字符串" in e for e in errs), (k, errs))
+
+    def test_duplicate_module_and_milestone_ids(self):
+        self.d["modules"].append(dict(self.d["modules"][0])); self.has("模块 id 重复")
+        self.d = schema.load_items(FIX); self.d["milestones"].append(dict(self.d["milestones"][0])); self.has("里程碑 id 重复")
+
+    def test_config_title_desc_strings(self):
+        self.d["config"].append({"id": "C-99", "milestone": self.d["milestones"][0]["id"], "title": ["x"], "desc": 1})
+        self.has("C-99: title 必须是字符串"); self.has("C-99: desc 必须是字符串")
+
+    def test_unsafe_ids_rejected(self):
+        self.d["items"][0]["id"] = "登录-01"; self.has("登录-01: id 只能用 ASCII 字母数字 _ - . ~ : @ +")
+        self.d = schema.load_items(FIX); self.d["modules"][0]["id"] = "模块"; self.has("模块: id 只能用")
+        self.d = schema.load_items(FIX); self.d["milestones"][0]["id"] = "里程"; self.has("里程: id 只能用")
+        self.d = schema.load_items(FIX); self.d["config"].append({"id": "配 置", "milestone": self.d["milestones"][0]["id"], "title": "t", "desc": "d"})
+        self.has("配 置: id 只能用")
+
+    def test_safe_id_defined_in_schema(self):
+        self.assertTrue(schema.SAFE_ID.match("A2-01.x~:@+_")); self.assertFalse(schema.SAFE_ID.match("a b"))
+
 if __name__ == "__main__":
     unittest.main()

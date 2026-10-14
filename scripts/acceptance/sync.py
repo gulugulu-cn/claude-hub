@@ -3,8 +3,7 @@ import json, os, re, shutil
 from datetime import datetime
 from pathlib import Path
 import state
-
-SAFE_ID = re.compile(r"^[A-Za-z0-9_\-.~:@+]{1,200}$")
+from schema import SAFE_ID
 
 def _vpath(acc_dir): return Path(acc_dir) / "state" / "_versions.json"
 def versions(acc_dir) -> dict:
@@ -22,12 +21,20 @@ def save_versions(acc_dir, v: dict):
     tmp.write_text(json.dumps(v, indent=1, sort_keys=True) + "\n", encoding="utf-8")
     os.replace(str(tmp), str(p))
 
+def entry_problem(e):
+    """outbox 项的问题:None = 合法;"entry" = 形状 / collection 不对;"id" = doc_id 不合 SAFE_ID。"""
+    if not isinstance(e, dict) or e.get("collection") not in state.COLLECTIONS or not isinstance(e.get("doc_id"), str): return "entry"
+    return None if SAFE_ID.match(e["doc_id"]) else "id"
+
+def skipped_entries(acc_dir) -> list:
+    return [e for e in state.outbox(Path(acc_dir)) if entry_problem(e)]
+
 def push_manifest(acc_dir) -> list:
     acc_dir = Path(acc_dir); ob = state.outbox(acc_dir)
     if not ob: return []
     vers = versions(acc_dir); out = []
     for e in ob:
-        if not isinstance(e["doc_id"], str) or not SAFE_ID.match(e["doc_id"]): continue
+        if entry_problem(e): continue
         docs = state.load(acc_dir, e["collection"]); doc = docs.get(e["doc_id"])
         if doc is None: continue
         p = acc_dir / "state" / "_push" / e["collection"] / f'{e["doc_id"]}.json'

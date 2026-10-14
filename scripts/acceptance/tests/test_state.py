@@ -130,4 +130,18 @@ class GateTests(StateBase):
     def test_gate_unknown_milestone(self):
         self.assertTrue(any("未登记" in g for g in state.gate(self.d, self.st(), "M9")))
 
+
+class FinalReviewStateTests(StateBase):
+    def st(self, **k):
+        base = {c: {} for c in state.COLLECTIONS}; base.update(k); return base
+    def test_unknown_verdict_status_ignored(self):
+        st = self.st(selftests={"G-01": {"status": "dev_pass"}}, verdicts={"G-01": {"status": "maybe"}})
+        self.assertEqual(state.status_of("G-01", st), "ready")
+        self.assertEqual(state.status_of("G-01", self.st(verdicts={"G-01": {"status": "approved"}})), "none")
+        for s in ("pass", "fail", "block"):
+            self.assertEqual(state.status_of("G-01", self.st(verdicts={"G-01": {"status": s}})), s)
+    def test_evidence_path_screened(self):
+        with self.assertRaises(ValueError):
+            state.record_selftest(self.tmp, self.d, "G-01", "dev_pass", "a", "", [{"text": "ok", "path": "a.png?token=abc"}])
+
 if __name__ == "__main__": unittest.main()

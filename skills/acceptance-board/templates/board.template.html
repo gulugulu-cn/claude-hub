@@ -205,7 +205,7 @@ const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&
 const fmt=t=>{if(!t)return'';const d=new Date(t);return isNaN(d)?'':d.toLocaleString('zh-CN',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'})};
 function toast(m){const e=$('#toast');e.textContent=m;e.classList.add('on');clearTimeout(toast.t);toast.t=setTimeout(()=>e.classList.remove('on'),1800)}
 function status(id){
-  const v=S.verdicts[id]; if(v&&v.status&&v.status!=='pending') return v.status;
+  const v=S.verdicts[id]; if(v&&['pass','fail','block'].includes(v.status)) return v.status;
   const s=S.selftests[id];
   if(s){ if(s.status==='dev_pass'){const a=S.audits[id]; return (a&&a.ok===false)?'weak':'ready'} if(s.status)return'dev'; }
   return 'none';
@@ -241,13 +241,13 @@ function renderList(){
   it.slice().sort((a,b)=>msOrder.indexOf(a.milestone)-msOrder.indexOf(b.milestone)).forEach(i=>{
     if(i.milestone!==last){last=i.milestone;const m=DATA.milestones.find(x=>x.id===last);html+=`<div class="ms-head">${esc(last)} ${esc(m?m.name:'')}</div>`}
     const s=ST[status(i.id)];
-    html+=`<button class="row" data-id="${i.id}" aria-current="${S.sel===i.id}"><span class="id">${i.id}</span><span class="t">${esc(i.title)}</span><span class="meta"><span class="pri ${i.priority}">${i.priority}</span><span class="pill p-${s.c}">${s.t}</span></span></button>`;
+    html+=`<button class="row" data-id="${esc(i.id)}" aria-current="${S.sel===i.id}"><span class="id">${esc(i.id)}</span><span class="t">${esc(i.title)}</span><span class="meta"><span class="pri ${i.priority}">${i.priority}</span><span class="pill p-${s.c}">${s.t}</span></span></button>`;
   });
   $('#list').innerHTML=html;
 }
 function renderDetail(){
   const i=DATA.items.find(x=>x.id===S.sel), el=$('#detail');
-  if(!i){el.innerHTML='<div class="empty">从左侧列表选择一个条目,查看步骤、预期、我的自测证据,并给出判定。</div>';return}
+  if(!i){el.innerHTML='<div class="empty">从左侧列表选择一个条目,查看步骤、预期、开发方自测证据,并给出判定。</div>';return}
   const v=S.verdicts[i.id]||{}, t=S.selftests[i.id], s=ST[status(i.id)];
   const mod=DATA.modules.find(m=>m.id===i.module);
   const ev=t?`<div class="box dev"><h4 style="margin:0;font-size:12.5px;color:var(--info)">开发自测 · ${t.status==='dev_pass'?'通过':t.status==='dev_fail'?'未通过':'进行中'}${t.build?` · <span class="mono">${esc(t.build)}</span>`:''} · ${fmt(t.at)}</h4>${t.note?`<div>${esc(t.note)}</div>`:''}${(t.evidence||[]).length?`<div class="ev">${t.evidence.map(e=>`<div>· ${esc(e.text||'')}${e.url?` <a href="${esc(e.url)}" target="_blank" rel="noopener">${esc(e.url)}</a>`:''}</div>`).join('')}</div>`:''}</div>`
@@ -256,7 +256,7 @@ function renderDetail(){
   const auHtml=au?`<div class="box" style="border-color:var(--${au.ok?'ok':'weak'})"><h4 style="margin:0;font-size:12.5px;color:var(--${au.ok?'ok':'weak'})">Vibe Foreman 核对 · ${au.ok?'通过':'证据不足'}${au.head?` · <span class="mono">${esc(au.head)}</span>`:''} · ${fmt(au.at)}</h4>${(au.reasons||[]).map(r=>`<div>· ${esc(r)}</div>`).join('')}</div>`:'';
   el.innerHTML=`
    <div class="hd"><div class="chips"><span class="pill p-${s.c}">${s.t}</span><span class="pri ${i.priority}">${i.priority}</span><span class="chip">${esc(i.milestone)}</span><span class="chip">${esc(i.module)} ${esc(mod?mod.name:'')}</span>${i.page?`<span class="chip">页面 ${esc(i.page)}</span>`:''}</div>
-   <h2><span class="mono muted" style="font-weight:400">${i.id}</span> ${esc(i.title)}</h2><div>${esc(i.desc)}</div>
+   <h2><span class="mono muted" style="font-weight:400">${esc(i.id)}</span> ${esc(i.title)}</h2><div>${esc(i.desc)}</div>
    <div class="small muted">依据:${esc(i.prd)} · 验证方式:${i.verify.map(esc).join(' / ')}</div>
    <button class="btn-sec small close-sheet" data-close>收起</button></div>
    <div class="sec"><h4>前置</h4><div>${esc(i.pre)}</div></div>
@@ -282,17 +282,17 @@ function renderMs(){
   $('#msCards').innerHTML=DATA.milestones.map(m=>{
     const g=DATA.items.filter(i=>i.milestone===m.id),c=counts(g),p0=g.filter(i=>i.priority==='P0'),p0ok=p0.filter(i=>status(i.id)==='pass').length;
     const so=S.signoffs[m.id], ready=p0ok===p0.length&&p0.length>0;
-    return `<div class="panel mcard"><div class="row2"><h2>${m.id} ${esc(m.name)}</h2><span class="stamp ${so&&so.signed?'yes':'no'}">${so&&so.signed?'已签字 '+fmt(so.at):'未签字'}</span></div>
+    return `<div class="panel mcard"><div class="row2"><h2>${esc(m.id)} ${esc(m.name)}</h2><span class="stamp ${so&&so.signed?'yes':'no'}">${so&&so.signed?'已签字 '+fmt(so.at):'未签字'}</span></div>
      ${m.desc?`<div class="small muted">${esc(m.desc)}</div>`:''}
      <div class="bar">${barHTML(c,g.length)}</div>
      <div class="small">P0 通过 <b class="mono">${p0ok}/${p0.length}</b> · 共 ${g.length} 条 · 不通过 ${c.fail} · 阻塞 ${c.block}</div>
-     <textarea data-msnote="${m.id}" placeholder="签字意见(可选)">${esc(so&&so.note||'')}</textarea>
-     <div class="row2"><button class="btn-sec small" data-gofilter="${m.id}">查看条目</button>
-      ${so&&so.signed?`<button class="btn-sec small" data-unsign="${m.id}">撤回签字</button>`:`<button class="btn-primary" data-sign="${m.id}" ${ready&&db&&canWrite?'':'disabled'} title="${ready?'':'P0 条目全部通过后才能签字'}">签字放行</button>`}</div></div>`}).join('');
+     <textarea data-msnote="${esc(m.id)}" placeholder="签字意见(可选)">${esc(so&&so.note||'')}</textarea>
+     <div class="row2"><button class="btn-sec small" data-gofilter="${esc(m.id)}">查看条目</button>
+      ${so&&so.signed?`<button class="btn-sec small" data-unsign="${esc(m.id)}">撤回签字</button>`:`<button class="btn-primary" data-sign="${esc(m.id)}" ${ready&&db&&canWrite?'':'disabled'} title="${ready?'':'P0 条目全部通过后才能签字'}">签字放行</button>`}</div></div>`}).join('');
 }
 function renderCfg(){
   $('#cfgTable').innerHTML=`<thead><tr><th>编号</th><th>需要时点</th><th>事项</th><th>说明</th><th>状态</th></tr></thead><tbody>`+
-   DATA.config.map(c=>{const s=S.config[c.id]||{};return `<tr><td class="mono">${c.id}</td><td>${esc(c.milestone)}</td><td><b>${esc(c.title)}</b></td><td class="small">${esc(c.desc)}<textarea data-cfgnote="${c.id}" placeholder="补充说明(不要填写密钥)" style="margin-top:6px;min-height:44px">${esc(s.note||'')}</textarea></td><td><label style="white-space:nowrap"><input type="checkbox" data-cfg="${c.id}" ${s.provided?'checked':''} ${db&&canWrite?'':'disabled'}> 已提供</label>${s.at?`<div class="small muted">${fmt(s.at)}</div>`:''}</td></tr>`}).join('')+'</tbody>';
+   DATA.config.map(c=>{const s=S.config[c.id]||{};return `<tr><td class="mono">${esc(c.id)}</td><td>${esc(c.milestone)}</td><td><b>${esc(c.title)}</b></td><td class="small">${esc(c.desc)}<textarea data-cfgnote="${esc(c.id)}" placeholder="补充说明(不要填写密钥)" style="margin-top:6px;min-height:44px">${esc(s.note||'')}</textarea></td><td><label style="white-space:nowrap"><input type="checkbox" data-cfg="${esc(c.id)}" ${s.provided?'checked':''} ${db&&canWrite?'':'disabled'}> 已提供</label>${s.at?`<div class="small muted">${fmt(s.at)}</div>`:''}</td></tr>`}).join('')+'</tbody>';
 }
 const typing=s=>{const a=document.activeElement;return a&&a.tagName==='TEXTAREA'&&a.closest(s)};
 function renderAll(){renderSummary();renderFilters();renderList();if(!typing('#detail'))renderDetail();if(!typing('#msCards'))renderMs();if(!typing('#cfgTable'))renderCfg()}

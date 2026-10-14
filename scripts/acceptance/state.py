@@ -55,7 +55,7 @@ def record_selftest(acc_dir, data, item_id, status, build, note, evidence, by="d
         near = difflib.get_close_matches(item_id, ids, n=3, cutoff=0.5)
         raise KeyError(f"条目 {item_id} 不存在" + (f",相近:{'、'.join(near)}" if near else ""))
     if status not in SELFTEST_STATUSES: raise ValueError(f"status 必须是 {'/'.join(SELFTEST_STATUSES)}")
-    screen_secrets(note, *[e.get("text", "") for e in evidence], *[e.get("url", "") for e in evidence])
+    screen_secrets(note, *[e.get("text", "") for e in evidence], *[e.get("url", "") for e in evidence], *[e.get("path", "") for e in evidence])
     doc = {"status": status, "build": build or "", "note": note or "", "evidence": evidence, "at": now(), "by": by}
     docs = load(acc_dir, "selftests"); docs[item_id] = doc; save(acc_dir, "selftests", docs)
     outbox_add(acc_dir, "selftests", item_id)
@@ -63,7 +63,7 @@ def record_selftest(acc_dir, data, item_id, status, build, note, evidence, by="d
 
 def status_of(item_id, st) -> str:
     v = st.get("verdicts", {}).get(item_id)
-    if v and v.get("status") and v["status"] != "pending": return v["status"]
+    if v and v.get("status") in ("pass", "fail", "block"): return v["status"]
     s = st.get("selftests", {}).get(item_id)
     if s and s.get("status"):
         if s["status"] == "dev_pass":

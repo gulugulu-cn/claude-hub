@@ -43,4 +43,13 @@ class BoardTests(unittest.TestCase):
         self.d["project"] = "My Proj/v3"
         self.assertEqual(board.placeholders(self.d)["STORAGE_KEY"], "my-proj-v3")
 
+
+class FinalReviewBoardTests(unittest.TestCase):
+    def setUp(self): self.t = board.TEMPLATE_PATH.read_text(encoding="utf-8")
+    def test_status_guard_and_escaped_ids(self):
+        self.assertIn("['pass','fail','block'].includes(", self.t)
+        self.assertNotIn('data-id="${i.id}"', self.t); self.assertNotIn('<span class="id">${i.id}</span>', self.t)
+        self.assertNotIn('<span class="mono muted" style="font-weight:400">${i.id}</span>', self.t)
+        self.assertIn("开发方自测证据", self.t); self.assertNotIn("我的自测证据", self.t)
+
 if __name__ == "__main__": unittest.main()

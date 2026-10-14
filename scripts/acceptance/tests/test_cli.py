@@ -163,4 +163,71 @@ class CliTests(unittest.TestCase):
         for c in ("init", "validate", "build", "publish", "import-json", "selftest", "status", "failing", "gate", "push", "pull", "extract"):
             self.assertIn(c, r.stdout)
 
+
+class FinalReviewCliTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp()); self.acc = self.tmp / "docs" / "acceptance"
+        subprocess.run(["git", "init", "-q"], cwd=self.tmp, check=True)
+        run("init", "--project", "demo", cwd=self.tmp)
+    def tearDown(self): shutil.rmtree(self.tmp)
+    def edit(self, fn):
+        p = self.acc / "items.json"; d = json.loads(p.read_text(encoding="utf-8")); fn(d)
+        p.write_text(json.dumps(d, ensure_ascii=False), encoding="utf-8")
+
+    def test_vague_does_not_block_downstream_but_build_needs_flag(self):
+        self.edit(lambda d: d["items"][0]["expect"].append("符合预期"))
+        for args in (("status",), ("failing",), ("gate", "M0"), ("selftest", "G-01", "--status", "in_progress")):
+            self.assertIn(run(*args, cwd=self.tmp).returncode, (0, 1), args)
+            self.assertNotIn("先跑 acc validate", run(*args, cwd=self.tmp).stdout, args)
+        self.assertEqual(run("status", cwd=self.tmp).returncode, 0)
+        self.assertEqual(run("validate", cwd=self.tmp).returncode, 1)
+        self.assertEqual(run("validate", "--allow-vague", cwd=self.tmp).returncode, 0)
+        self.assertEqual(run("build", cwd=self.tmp).returncode, 1)
+        r = run("build", "--allow-vague", cwd=self.tmp); self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn("符合预期", r.stdout)
+
+    def test_selftest_url_attaches_to_latest_evidence(self):
+        r = run("selftest", "G-01", "--status", "dev_pass", "--evidence", "甲", "--path", "a.png", "--evidence", "乙", "--url", "https://x.test/1", "--evidence", "丙", cwd=self.tmp)
+        self.assertEqual(r.returncode, 0, r.stdout)
+        ev = json.loads((self.acc / "state" / "selftests.json").read_text(encoding="utf-8"))["G-01"]["evidence"]
+        self.assertEqual(ev, [{"text": "甲", "path": "a.png"}, {"text": "乙", "url": "https://x.test/1"}, {"text": "丙"}])
+
+    def test_selftest_url_path_misplaced_rc3(self):
+        for args in (("--url", "https://x.test", "--evidence", "甲"),
+                     ("--evidence", "甲", "--url", "https://x.test/1", "--url", "https://x.test/2"),
+                     ("--evidence", "甲", "--path", "a", "--path", "b")):
+            r = run("selftest", "G-01", "--status", "dev_pass", *args, cwd=self.tmp)
+            self.assertEqual(r.returncode, 3, args); self.assertIn("--url/--path 必须跟在对应的 --evidence 之后", r.stdout)
+            self.assertNotIn("Traceback", r.stderr)
+
+    def test_push_skips_unsafe_id_with_message(self):
+        self.edit(lambda d: d["items"][0].update(id="登录-01"))
+        (self.acc / "state" / "selftests.json").write_text(json.dumps({"登录-01": {"status": "dev_pass"}, "G-02": {"status": "dev_pass"}}), encoding="utf-8")
+        (self.acc / "state" / "outbox.json").write_text(json.dumps([{"collection": "selftests", "doc_id": "登录-01"}, {"collection": "selftests", "doc_id": "G-02"}, {"collection": "bad", "doc_id": "x"}]), encoding="utf-8")
+        r = run("push", cwd=self.tmp); self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn("△ 跳过不合法 id:登录-01", r.stdout); self.assertIn("△ 跳过不合法 outbox 项", r.stdout)
+        self.assertIn("G-02", r.stdout); self.assertIn("if_version", r.stdout); self.assertIn("acc pull", r.stdout)
+
+    def test_chinese_id_fails_validate(self):
+        self.edit(lambda d: d["items"][0].update(id="登录-01"))
+        r = run("validate", cwd=self.tmp); self.assertEqual(r.returncode, 1); self.assertIn("登录-01: id 只能用 ASCII", r.stdout)
+
+    def test_pull_hint_mentions_limit_and_cursor(self):
+        r = run("pull", cwd=self.tmp)
+        self.assertIn('"limit":1000', r.stdout); self.assertIn("next_cursor", r.stdout)
+
+    def test_bad_env_validate_ok_implies_build_ok(self):
+        self.edit(lambda d: (d.pop("generated_at", None), d.__setitem__("env", "x")))
+        self.assertEqual(run("validate", cwd=self.tmp).returncode, 1)
+        self.edit(lambda d: (d.__setitem__("env", {}), d.pop("generated_at", None)))
+        self.assertEqual(run("validate", cwd=self.tmp).returncode, 0)
+        r = run("build", cwd=self.tmp); self.assertEqual(r.returncode, 0, r.stdout)
+
+    def test_acc_rejects_old_python(self):
+        fake = self.tmp / "bin"; fake.mkdir()
+        (fake / "python3").write_text("#!/bin/bash\nif [ \"$1\" = -c ]; then exit 1; fi\necho 'Python 3.9.6'\n", encoding="utf-8")
+        (fake / "python3").chmod(0o755)
+        r = run("status", cwd=self.tmp, env={"PATH": f"{fake}:{os.environ['PATH']}"})
+        self.assertEqual(r.returncode, 1); self.assertIn("acc 需要 python3 ≥ 3.11(当前 Python 3.9.6)", r.stderr)
+
 if __name__ == "__main__": unittest.main()

@@ -30,7 +30,7 @@ def _data(args, check=True):
     try: data = schema.load_items(path)
     except (OSError, ValueError) as e: raise CliError(f"无法读取 {path}:{e}")
     if check:  # 手改过的 items.json 缺字段时,别让下游 KeyError
-        errs = schema.validate(data)
+        errs = schema.validate(data, allow_vague=True)  # 只防结构错误;不可观测词只在 validate / build 拦
         if errs: raise CliError(f"items.json 校验不过({len(errs)} 个问题),先跑 acc validate:{errs[0]}")
     return d, data
 
@@ -74,17 +74,17 @@ def cmd_init(args):
     return 0
 
 def cmd_validate(args):
-    _, data = _data(args, check=False); errs = schema.validate(data)
+    _, data = _data(args, check=False); errs = schema.validate(data, allow_vague=args.allow_vague)
     for e in errs: print("✗", e)
-    for w in schema.warnings(data): print("△", w)
+    for w in schema.warnings(data, allow_vague=args.allow_vague): print("△", w)
     print(f"{'通过' if not errs else '失败'}:{len(data['items'])} 条,{len(errs)} 个问题"); return 1 if errs else 0
 
 def cmd_build(args):
-    d, data = _data(args, check=False); errs = schema.validate(data)
+    d, data = _data(args, check=False); errs = schema.validate(data, allow_vague=args.allow_vague)
     if errs:
         for e in errs: print("✗", e)
         print(f"校验失败,{len(errs)} 个问题,未生成"); return 1
-    for w in schema.warnings(data): print("△", w)
+    for w in schema.warnings(data, allow_vague=args.allow_vague): print("△", w)
     st = _state(d) if args.with_state else None
     head = (d / "02-head.md").read_text(encoding="utf-8") if (d / "02-head.md").exists() else ""
     (d / "03-功能点与验收标准.md").write_text(render.render_03(data), encoding="utf-8")
@@ -122,14 +122,10 @@ def cmd_import_json(args):
     print(f"已写入 {d / 'items.json'}({len(data['items'])} 条)"); return 0
 
 def cmd_selftest(args):
+    if args.ev_error: print("✗ --url/--path 必须跟在对应的 --evidence 之后(每条证据最多一个 --url、一个 --path)"); return 3
     d, data = _data(args)
     _state(d); state.outbox(d)  # 先确认状态文件完好,损坏走退出码 1 而不是被当作密钥拦截(3)
-    ev = []
-    for n, text in enumerate(args.evidence or []):
-        e = {"text": text}
-        if args.url and n < len(args.url): e["url"] = args.url[n]
-        if args.path and n < len(args.path): e["path"] = args.path[n]
-        ev.append(e)
+    ev = args.ev or []
     build = args.build or _git_short_head(d)
     try: doc = state.record_selftest(d, data, args.id, args.status, build, args.note or "", ev, by=args.by)
     except KeyError as e: print("✗", e.args[0]); return 2
@@ -169,6 +165,9 @@ def cmd_push(args):
     d = locate.acceptance_dir(args.dir)
     if args.done: sync.mark_pushed(d); print("outbox 已清空"); return 0
     writes = sync.push_manifest(d)
+    for e in sync.skipped_entries(d):
+        if sync.entry_problem(e) == "id": print(f"△ 跳过不合法 id:{e['doc_id']}(id 只能用 ASCII 字母数字 _ - . ~ : @ +,改 items.json 的 id 后重新 selftest)")
+        else: print(f"△ 跳过不合法 outbox 项:{json.dumps(e, ensure_ascii=False)}")
     if not writes:
         n = len(state.outbox(d))
         print(f"△ outbox 有 {n} 条找不到对应文档,已忽略(acc push --done 可清空)" if n else "没有待推送的改动"); return 0
@@ -176,13 +175,14 @@ def cmd_push(args):
     batches = sync.chunks(writes, 50)
     print(f"共 {len(writes)} 个 doc,{len(batches)} 批。每批用 ArtifactData action=batch, url={url}, writes=如下;全部成功后执行 acc push --done")
     for k, b in enumerate(batches, 1): print(f"=== batch {k}/{len(batches)} ==="); print(json.dumps(b, ensure_ascii=False, indent=1))
+    print("提示:推送被拒(提示缺 if_version 或版本过期)→ 先对五个集合各执行 ArtifactData list(见 SKILL.md §4),acc pull,再 acc push;首次发布后第一次推送前必须先 pull 一次")
     return 0
 
 def cmd_pull(args):
     d = locate.acceptance_dir(args.dir); rep = sync.absorb_pull(d, d / "state" / "_pull")
     skipped = rep.pop("_skipped", [])
     if not rep and not skipped:
-        print(f"state/_pull 为空。先对五个集合各执行 ArtifactData action=list, collection=<名>, out_dir={d / 'state' / '_pull'},再 acc pull"); return 0
+        print(f"state/_pull 为空。先对五个集合各执行 ArtifactData action=list, collection=<名>, query={{\"limit\":1000}}, out_dir={d / 'state' / '_pull'};结果带 next_cursor 时用 query.cursor 继续直到为空;再 acc pull"); return 0
     for c, r in rep.items(): print(f"{c}: 更新 {r['updated']},保留本地 {r['kept']}")
     for s in skipped: print(f"△ 跳过 {s}")
     return 0
@@ -199,19 +199,33 @@ def cmd_extract(args):
     _write_json(d / "items.json", data)
     print(f"新增草稿 {n} 条到 items.json 的 drafts 段;补齐 steps / expect / verify 后挪进 items"); return 0
 
+class _Evidence(argparse.Action):
+    """每个 --evidence 新开一条证据,存在 namespace.ev(按命令行顺序)。"""
+    def __call__(self, parser, ns, values, option_string=None):
+        if ns.ev is None: ns.ev = []
+        ns.ev.append({"text": values})
+
+class _Attach(argparse.Action):
+    """--url / --path 挂到最近一次 --evidence;前面没有证据、或同一条重复给,置 ev_error。"""
+    def __call__(self, parser, ns, values, option_string=None):
+        key = self.option_strings[0].lstrip("-")
+        if not ns.ev or key in ns.ev[-1]: ns.ev_error = True
+        else: ns.ev[-1][key] = values
+
 def build_parser():
     p = argparse.ArgumentParser(prog="acc", description="验收台:条目生成、自测回写、同步与闸门")
     p.add_argument("--dir", help="acceptance 目录(默认 <git 根>/docs/acceptance,或 ACC_DIR)")
     s = p.add_subparsers(dest="cmd", required=True)
     a = s.add_parser("init", help="铺目录与模板"); a.add_argument("--project", required=True); a.add_argument("--force", action="store_true"); a.set_defaults(fn=cmd_init)
-    s.add_parser("validate", help="校验 items.json").set_defaults(fn=cmd_validate)
-    a = s.add_parser("build", help="生成 02 / 03 / board.html"); a.add_argument("--with-state", action="store_true"); a.set_defaults(fn=cmd_build)
+    a = s.add_parser("validate", help="校验 items.json"); a.add_argument("--allow-vague", action="store_true"); a.set_defaults(fn=cmd_validate)
+    a = s.add_parser("build", help="生成 02 / 03 / board.html"); a.add_argument("--with-state", action="store_true"); a.add_argument("--allow-vague", action="store_true"); a.set_defaults(fn=cmd_build)
     a = s.add_parser("publish", help="发布说明 / 回填 Artifact 地址"); a.add_argument("--url"); a.set_defaults(fn=cmd_publish)
     a = s.add_parser("import-json", help="导入旧版 acceptance-items.json"); a.add_argument("path"); a.add_argument("--project")
     for k in ("title-03", "verify-legend", "order-note", "json-name"): a.add_argument(f"--{k}", dest=k.replace("-", "_"))
     a.add_argument("--allow-vague", action="store_true"); a.set_defaults(fn=cmd_import_json)
     a = s.add_parser("selftest", help="写开发自测"); a.add_argument("id"); a.add_argument("--status", required=True, choices=state.SELFTEST_STATUSES)
-    a.add_argument("--build"); a.add_argument("--note"); a.add_argument("--evidence", action="append"); a.add_argument("--url", action="append"); a.add_argument("--path", action="append"); a.add_argument("--by", default="dev"); a.set_defaults(fn=cmd_selftest)
+    a.add_argument("--build"); a.add_argument("--note"); a.add_argument("--evidence", action=_Evidence); a.add_argument("--url", action=_Attach); a.add_argument("--path", action=_Attach)
+    a.add_argument("--by", default="dev"); a.set_defaults(fn=cmd_selftest, ev=None, ev_error=False)
     a = s.add_parser("status", help="四列进度"); a.add_argument("--milestone"); a.add_argument("--json", action="store_true"); a.set_defaults(fn=cmd_status)
     a = s.add_parser("failing", help="不通过 / 阻塞的条目"); a.add_argument("--json", action="store_true"); a.set_defaults(fn=cmd_failing)
     a = s.add_parser("gate", help="里程碑闸门检查"); a.add_argument("milestone"); a.set_defaults(fn=cmd_gate)

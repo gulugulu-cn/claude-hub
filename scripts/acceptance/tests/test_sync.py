@@ -204,4 +204,19 @@ class PullTests(SyncBase):
         self.assertTrue(sync.newer({"at": "2026-10-14T12:00:01Z"}, {"at": "2026-10-14T20:00:00+08:00"}))
         self.assertFalse(sync.newer({"at": "2026-10-14T20:00:00+08:00"}, {"at": "2026-10-14T12:00:01Z"}))
 
+
+class FinalReviewSyncTests(SyncBase):
+    def write_outbox(self, ob):
+        p = self.tmp / "state" / "outbox.json"; p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(json.dumps(ob), encoding="utf-8")
+    def test_bad_collection_and_missing_doc_id_skipped(self):
+        state.record_selftest(self.tmp, self.d, "G-01", "dev_pass", "a", "", [])
+        self.write_outbox([{"collection": "nope", "doc_id": "G-01"}, {"collection": "selftests"}, {"collection": "selftests", "doc_id": 5},
+                           {"collection": "selftests", "doc_id": "G-01"}, "junk"])
+        m = sync.push_manifest(self.tmp)
+        self.assertEqual([w["doc_id"] for w in m], ["G-01"])
+        self.assertEqual(len(sync.skipped_entries(self.tmp)), 4)
+    def test_safe_id_shared_with_schema(self):
+        self.assertIs(sync.SAFE_ID, schema.SAFE_ID)
+
 if __name__ == "__main__": unittest.main()

@@ -1,5 +1,6 @@
 """items.json 的读取、默认值与校验。零依赖。"""
-import json
+import json, re
+from datetime import date
 from pathlib import Path
 
 PRIORITIES = ("P0", "P1", "P2")
@@ -7,6 +8,8 @@ ORIGINS = ("prd", "prototype", "prompt", "plan", "manual", "inferred")
 FORBIDDEN_WORDS = ["体验良好", "流畅", "符合预期", "没问题"]
 WARN_WORDS = ["正常"]
 ITEM_LIST_FIELDS = ("steps", "expect", "verify")
+SAFE_ID = re.compile(r"^[A-Za-z0-9_\-.~:@+]{1,200}$")
+ID_MSG = "id 只能用 ASCII 字母数字 _ - . ~ : @ +"
 
 def structure_errors(raw) -> list[str]:
     """Check container shapes before apply_defaults. Return list of error messages or empty."""
@@ -26,6 +29,8 @@ def structure_errors(raw) -> list[str]:
         for i, entry in enumerate(val):
             if not isinstance(entry, dict):
                 errs.append(f"{key}[{i}]: 必须是对象")
+    for key in ("env", "doc"):
+        if key in raw and not isinstance(raw[key], dict): errs.append(f"{key} 必须是对象")
     # Check milestone.after structure
     milestones = raw.get("milestones")
     if isinstance(milestones, list):
@@ -44,7 +49,7 @@ def default_doc(project: str) -> dict:
     }
 
 def apply_defaults(data: dict) -> dict:
-    data.setdefault("version", "1.0")
+    data.setdefault("version", "1.0"); data.setdefault("generated_at", date.today().isoformat())
     data.setdefault("project", "project")
     doc = default_doc(data["project"]); doc.update(data.get("doc") or {}); data["doc"] = doc
     data.setdefault("env", {}); data.setdefault("modules", []); data.setdefault("milestones", [])
@@ -84,6 +89,8 @@ def warnings(data: dict, allow_vague: bool = False) -> list[str]:
 
 def validate(data: dict, allow_vague: bool = False) -> list[str]:
     errs: list[str] = []
+    for key in ("env", "doc"):
+        if not isinstance(data.get(key, {}), dict): errs.append(f"{key} 必须是对象")
     # Build module/milestone id sets safely
     mods = set()
     for i, m in enumerate(data.get("modules") or []):
@@ -96,6 +103,8 @@ def validate(data: dict, allow_vague: bool = False) -> list[str]:
         elif not isinstance(mid, str):
             errs.append(f"modules[{i}]: id 必须是字符串")
         else:
+            if not SAFE_ID.match(mid): errs.append(f"{mid}: {ID_MSG}")
+            if mid in mods: errs.append(f"{mid}: 模块 id 重复")
             mods.add(mid)
     mss = set()
     for i, m in enumerate(data.get("milestones") or []):
@@ -108,6 +117,8 @@ def validate(data: dict, allow_vague: bool = False) -> list[str]:
         elif not isinstance(mid, str):
             errs.append(f"milestones[{i}]: id 必须是字符串")
         else:
+            if not SAFE_ID.match(mid): errs.append(f"{mid}: {ID_MSG}")
+            if mid in mss: errs.append(f"{mid}: 里程碑 id 重复")
             mss.add(mid)
     seen: set[str] = set()
     for n, it in enumerate(data.get("items") or []):
@@ -121,8 +132,13 @@ def validate(data: dict, allow_vague: bool = False) -> list[str]:
             continue
         if iid in seen: errs.append(f"{iid}: id 重复")
         seen.add(iid)
+        if not SAFE_ID.match(iid): errs.append(f"{iid}: {ID_MSG}")
         for key in ("title", "desc"):
-            if not it.get(key): errs.append(f"{iid}: {key} 为空")
+            if not isinstance(it.get(key), str) and it.get(key): errs.append(f"{iid}: {key} 必须是字符串")
+            elif not it.get(key): errs.append(f"{iid}: {key} 为空")
+        for key in ("pre", "prd"):
+            if not isinstance(it.get(key, ""), str): errs.append(f"{iid}: {key} 必须是字符串")
+        if it.get("page") is not None and not isinstance(it.get("page"), str): errs.append(f"{iid}: page 必须是字符串或 null")
         # Check module and milestone are strings
         mod = it.get("module")
         if not isinstance(mod, str):
@@ -138,8 +154,12 @@ def validate(data: dict, allow_vague: bool = False) -> list[str]:
             v = it.get(key)
             if not isinstance(v, list): errs.append(f"{iid}: {key} 必须是列表"); continue
             if not v: errs.append(f"{iid}: {key} 为空")
+            if key != "expect" or allow_vague:  # expect 的非字符串由 _vague 报
+                errs += [f"{iid}: {key} 第 {k} 项必须是字符串" for k, x in enumerate(v) if not isinstance(x, str)]
         for key in ("files",):
-            if not isinstance(it.get(key), list): errs.append(f"{iid}: {key} 必须是列表")
+            v = it.get(key)
+            if not isinstance(v, list): errs.append(f"{iid}: {key} 必须是列表")
+            else: errs += [f"{iid}: {key} 第 {k} 项必须是字符串" for k, x in enumerate(v) if not isinstance(x, str)]
     cseen: set[str] = set()
     for n, c in enumerate(data.get("config") or []):
         if not isinstance(c, dict):
@@ -151,6 +171,9 @@ def validate(data: dict, allow_vague: bool = False) -> list[str]:
             continue
         if cid in cseen: errs.append(f"{cid}: 配置待办 id 重复")
         cseen.add(cid)
+        if not SAFE_ID.match(cid): errs.append(f"{cid}: {ID_MSG}")
+        for key in ("title", "desc"):
+            if not isinstance(c.get(key, ""), str): errs.append(f"{cid}: {key} 必须是字符串")
         cms = c.get("milestone")
         if not isinstance(cms, str):
             errs.append(f"{cid}: milestone 必须是字符串")

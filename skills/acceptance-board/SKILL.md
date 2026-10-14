@@ -33,29 +33,32 @@ acc selftest A2-01 --status dev_pass \
   --evidence "30 秒内状态 connected" --path docs/acceptance/evidence/A2-01-light.png \
   --evidence "接口回包不含明文" --url https://… \
   --evidence "单测 channel-apps 12 passed"
+# --url / --path 挂到紧挨在前的那个 --evidence(每条各最多一个);写在任何 --evidence 之前会报错
 # --build 缺省取当前 HEAD 短 sha;做不到就 --status dev_fail / in_progress 并写原因
 acc push            # 打印 ArtifactData batch 清单 → 照单调用 → acc push --done
 ```
+
+推送被拒(提示缺 if_version 或版本过期)→ 先对五个集合各执行 ArtifactData list(见 §4),`acc pull`,再 `acc push`;首次发布后第一次推送前必须先 pull 一次。
 
 禁止:把凭据写进 note / evidence(脚本会拒绝,但别依赖它);没实测就标 dev_pass;用上一轮的截图充数。
 
 ## 4. 读判定:不通过回流成修复任务
 
 每次会话开始、每个里程碑开工前、维护者说「判完了」时:
-1. 对 selftests / verdicts / signoffs / config / audits 五个集合各调 ArtifactData `list`,`out_dir=<acc_dir>/state/_pull`;
+1. 对 selftests / verdicts / signoffs / config / audits 五个集合各调 ArtifactData `list`,`query={"limit":1000}`,`out_dir=<acc_dir>/state/_pull`;结果带 `next_cursor` 时用 `query.cursor` 继续拉直到为空;
 2. `acc pull`;
 3. `acc failing` → 每条不通过 / 阻塞都是一个修复任务,修好后重新 `acc selftest … --status dev_pass`(状态会回到「开发自测通过」等复验);
 4. `acc status` 看四列:开发自测 / 通过 / 不通过 / 证据不足。「证据不足」是 Foreman 核对出的,先看核对原因再补证据。
 
 ## 5. 里程碑闸门
 
-`acc gate <里程碑>` 为空才能开下一个里程碑。缺口是 P0 未通过或未签字时,**停下来等维护者**,不要自己把条目标通过、不要改 verdicts / signoffs(那两个集合只有维护者写)。
+`acc gate <里程碑>` 为空才能开下一个里程碑。缺口是 P0 未通过或未签字时,**停下来等维护者**,不要自己把条目标通过、不要改 verdicts / signoffs / config(这三个集合只有维护者写)。
 
 ## 6. 维护 items.json
 
 - PRD 改了:先改 PRD,再改条目,`acc build && acc publish`(带 url 原地更新)。
 - 条目 id 一旦发布过就不改、不复用;作废的条目加 `"priority": "P2"` 并在 desc 开头写「[作废] 原因」。
-- `acc validate` 不过不要绕过。
+- `acc validate` 不过不要绕过。迁移旧数据里含「符合预期」等黑名单词时,`acc validate|build --allow-vague` 可放行(只给迁移用,新条目改成可观测措辞);selftest / status / gate 等不受黑名单影响。
 
 ## 已知坑
 
