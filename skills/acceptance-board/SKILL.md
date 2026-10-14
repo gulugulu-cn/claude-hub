@@ -35,10 +35,14 @@ acc selftest A2-01 --status dev_pass \
   --evidence "单测 channel-apps 12 passed"
 # --url / --path 挂到紧挨在前的那个 --evidence(每条各最多一个);写在任何 --evidence 之前会报错
 # --build 缺省取当前 HEAD 短 sha;做不到就 --status dev_fail / in_progress 并写原因
-acc push            # 打印 ArtifactData batch 清单 → 照单调用 → acc push --done
+acc push            # 打印 ArtifactData batch 清单 → 照单调用 → 把结果里每个 doc 的 version 记下:
+acc push --done --version selftests/A2-01=1 --version selftests/A2-03=1
 ```
 
-推送被拒(提示缺 if_version 或版本过期)→ 先对五个集合各执行 ArtifactData list(见 §4),`acc pull`,再 `acc push`;首次发布后第一次推送前必须先 pull 一次。
+**version 必须由你手抄**:ArtifactData 落盘的文件不带 version,只有 get / list / batch 的结果文本里有。线上已存在的 doc 再推一次必须带 `if_version`,否则整批被拒。所以:
+- 首次发布后第一次推送前,先对五个集合各执行 ArtifactData list(见 §4),`acc pull`,再 `acc push`;
+- 每次 batch 成功后立刻 `acc push --done --version <集合>/<id>=<N>…`;
+- 推送被拒(version_mismatch,错误里给出当前 version)或 `acc push` 提示「线上已存在但本地不知道 version」→ `acc versions <集合>/<id>=<N>` 记下(必要时先 ArtifactData get 看 version),再 `acc push`;`acc versions` 不带参数可查看已知版本。
 
 禁止:把凭据写进 note / evidence(脚本会拒绝,但别依赖它);没实测就标 dev_pass;用上一轮的截图充数。
 
@@ -65,3 +69,4 @@ acc push            # 打印 ArtifactData batch 清单 → 照单调用 → acc 
 - Chrome 扩展点不进 claude.ai 的 artifact iframe:交互逻辑用本地 `acc build --with-state` 生成的 board.html 验;db 规则用 ArtifactData 的 `as_level` 验。
 - board.html 自带 `<meta charset>`,本地直接打开不乱码。
 - 本地 `state/` 是真相源,Artifact 是同步目标;同一 doc 以 `at` 新者为准。推送前先 pull,避免 if_version 冲突。
+- `acc pull` 吸收的是裸文档,只能把 doc 标成「线上已存在、version 未知」;真实 version 要靠 `acc push --done --version` / `acc versions` 从 ArtifactData 结果里抄进来,否则第二次推送必被拒。

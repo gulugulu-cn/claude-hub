@@ -163,7 +163,9 @@ def cmd_gate(args):
 
 def cmd_push(args):
     d = locate.acceptance_dir(args.dir)
-    if args.done: sync.mark_pushed(d); print("outbox 已清空"); return 0
+    if args.done:
+        if args.version: sync.set_versions(d, args.version)
+        sync.mark_pushed(d); print(f"outbox 已清空,记录 {len(args.version or [])} 个 version"); return 0
     writes = sync.push_manifest(d)
     for e in sync.skipped_entries(d):
         if sync.entry_problem(e) == "id": print(f"△ 跳过不合法 id:{e['doc_id']}(id 只能用 ASCII 字母数字 _ - . ~ : @ +,改 items.json 的 id 后重新 selftest)")
@@ -173,9 +175,24 @@ def cmd_push(args):
         print(f"△ outbox 有 {n} 条找不到对应文档,已忽略(acc push --done 可清空)" if n else "没有待推送的改动"); return 0
     url = _board_url(d)
     batches = sync.chunks(writes, 50)
-    print(f"共 {len(writes)} 个 doc,{len(batches)} 批。每批用 ArtifactData action=batch, url={url}, writes=如下;全部成功后执行 acc push --done")
+    print(f"共 {len(writes)} 个 doc,{len(batches)} 批。每批用 ArtifactData action=batch, url={url}, writes=如下;全部成功后执行 acc push --done --version <集合>/<id>=<N>…(N 取 batch 结果里每个 doc 的 version)")
     for k, b in enumerate(batches, 1): print(f"=== batch {k}/{len(batches)} ==="); print(json.dumps(b, ensure_ascii=False, indent=1))
-    print("提示:推送被拒(提示缺 if_version 或版本过期)→ 先对五个集合各执行 ArtifactData list(见 SKILL.md §4),acc pull,再 acc push;首次发布后第一次推送前必须先 pull 一次")
+    unknown = sync.unknown_version_keys(d, writes)
+    if unknown:
+        print(f"△ 以下 doc 线上已存在但本地不知道 version,直接推会被拒:{', '.join(unknown)}")
+        print("  先对每个 doc 执行 ArtifactData action=get(结果带 version),再 acc versions <集合>/<id>=<N>,然后重新 acc push")
+    print("提示:首次发布后第一次推送前先对五个集合 ArtifactData list + acc pull;推送被拒(version_mismatch:缺 if_version 或版本过期,错误里给出当前 version)→ acc versions <集合>/<id>=<N> 记下后重新 acc push。ArtifactData 落盘的拉取文件不带 version,version 只能从 get / list / batch 的结果里抄")
+    return 0
+
+def cmd_versions(args):
+    d = locate.acceptance_dir(args.dir)
+    if args.pairs:
+        try: new = sync.set_versions(d, args.pairs)
+        except ValueError as e: raise CliError(str(e))
+        print(f"已记录 {len(new)} 个 version"); return 0
+    vers = sync.versions(d)
+    if not vers: print("没有已知 version(首次推送后用 acc push --done --version … 记录)"); return 0
+    for k in sorted(vers): print(f"{k}\t{'未知(线上已存在)' if vers[k] == sync.UNKNOWN else vers[k]}")
     return 0
 
 def cmd_pull(args):
@@ -229,8 +246,10 @@ def build_parser():
     a = s.add_parser("status", help="四列进度"); a.add_argument("--milestone"); a.add_argument("--json", action="store_true"); a.set_defaults(fn=cmd_status)
     a = s.add_parser("failing", help="不通过 / 阻塞的条目"); a.add_argument("--json", action="store_true"); a.set_defaults(fn=cmd_failing)
     a = s.add_parser("gate", help="里程碑闸门检查"); a.add_argument("milestone"); a.set_defaults(fn=cmd_gate)
-    a = s.add_parser("push", help="生成推送清单 / 标记已推送"); a.add_argument("--done", action="store_true"); a.set_defaults(fn=cmd_push)
+    a = s.add_parser("push", help="生成推送清单 / 标记已推送"); a.add_argument("--done", action="store_true")
+    a.add_argument("--version", action="append", metavar="集合/id=N", help="与 --done 连用:记录 batch 结果里的 version(可重复)"); a.set_defaults(fn=cmd_push)
     s.add_parser("pull", help="吸收拉取结果").set_defaults(fn=cmd_pull)
+    a = s.add_parser("versions", help="查看 / 记录线上 doc 的 version(推送 if_version 用)"); a.add_argument("pairs", nargs="*", metavar="集合/id=N"); a.set_defaults(fn=cmd_versions)
     a = s.add_parser("extract", help="从 Foreman 清单导出草稿"); a.add_argument("--ledger"); a.set_defaults(fn=cmd_extract)
     return p
 

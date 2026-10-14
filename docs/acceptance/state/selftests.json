@@ -1,0 +1,26 @@
+{
+ "A-01": {
+  "at": "2026-10-15T00:34:18+08:00",
+  "build": "d4cea19",
+  "by": "dev",
+  "evidence": [
+   {
+    "text": "同上"
+   }
+  ],
+  "note": "第二次回写:验证 if_version 路径",
+  "status": "dev_pass"
+ },
+ "A-02": {
+  "at": "2026-10-15T00:33:10+08:00",
+  "build": "d4cea19",
+  "by": "dev",
+  "evidence": [
+   {
+    "text": "test_schema 与 test_cli 覆盖黑名单、null 容器、非法 JSON"
+   }
+  ],
+  "note": "三种畸形输入各跑一次,输出均无 Traceback",
+  "status": "dev_pass"
+ }
+}

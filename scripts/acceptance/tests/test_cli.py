@@ -160,8 +160,29 @@ class CliTests(unittest.TestCase):
 
     def test_help_lists_all(self):
         r = run("--help", cwd=self.tmp)
-        for c in ("init", "validate", "build", "publish", "import-json", "selftest", "status", "failing", "gate", "push", "pull", "extract"):
+        for c in ("init", "validate", "build", "publish", "import-json", "selftest", "status", "failing", "gate", "push", "pull", "versions", "extract"):
             self.assertIn(c, r.stdout)
+
+    def test_versions_subcommand_and_push_done_records(self):
+        run("init", "--project", "demo", cwd=self.tmp)
+        r = run("versions", cwd=self.tmp); self.assertEqual(r.returncode, 0); self.assertIn("没有已知 version", r.stdout)
+        r = run("versions", "selftests/G-01=2", cwd=self.tmp); self.assertEqual(r.returncode, 0, r.stdout)
+        r = run("versions", "selftests/G-01=x", cwd=self.tmp); self.assertEqual(r.returncode, 1); self.assertIn("✗", r.stdout); self.assertNotIn("Traceback", r.stderr)
+        r = run("push", "--done", "--version", "verdicts/G-01=5", "--version", "selftests/G-01=3", cwd=self.tmp); self.assertEqual(r.returncode, 0, r.stdout)
+        r = run("versions", cwd=self.tmp)
+        self.assertIn("selftests/G-01\t3", r.stdout); self.assertIn("verdicts/G-01\t5", r.stdout)
+        v = json.loads((self.acc / "state" / "_versions.json").read_text(encoding="utf-8"))
+        self.assertEqual(v, {"selftests/G-01": 3, "verdicts/G-01": 5})
+
+    def test_push_warns_unknown_version(self):
+        run("init", "--project", "demo", cwd=self.tmp)
+        run("selftest", "G-01", "--status", "dev_pass", "--note", "x", cwd=self.tmp)
+        p = self.acc / "state" / "_pull" / "selftests"; p.mkdir(parents=True)
+        (p / "G-01.json").write_text(json.dumps({"status": "dev_pass", "at": "2020-01-01T00:00:00+08:00"}), encoding="utf-8")
+        run("pull", cwd=self.tmp)
+        r = run("versions", cwd=self.tmp); self.assertIn("未知", r.stdout)
+        r = run("push", cwd=self.tmp); self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn("线上已存在但本地不知道 version", r.stdout); self.assertIn("selftests/G-01", r.stdout); self.assertIn("acc versions", r.stdout)
 
 
 class FinalReviewCliTests(unittest.TestCase):

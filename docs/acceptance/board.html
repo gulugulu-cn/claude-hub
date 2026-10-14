@@ -1,0 +1,343 @@
+<meta charset="utf-8">
+<title>claude-hub 验收台</title>
+<style>
+/* 布局:顶部总进度 → 页签;条目页为 筛选栏 | 条目列表 | 详情 三栏,窄屏堆叠、详情成为底部抽屉 */
+:root{
+  --bg:#F5F6F9; --panel:#FFFFFF; --inset:#F2F3F7; --line:#E6E8EF; --line-strong:#E1E4EC;
+  --fg:#262B40; --fg-strong:#161A2E; --muted:#70768E; --faint:#A0A5B8;
+  --brand:#7C3AED; --brand-soft:#EDE9FE; --brand-ink:#5B21B6;
+  --ok:#059669; --ok-soft:#D1FAE5; --bad:#E11D48; --bad-soft:#FFE4E6;
+  --warn:#D97706; --warn-soft:#FEF3C7; --info:#0284C7; --info-soft:#E0F2FE; --weak:#C026D3; --weak-soft:#FAE8FF;
+  --shadow:0 1px 2px rgba(15,18,38,.04),0 4px 16px -8px rgba(15,18,38,.08);
+  --r-panel:14px; --r-ctl:8px;
+  --f-body:-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei","Noto Sans SC",sans-serif;
+  --f-mono:"JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,monospace;
+}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){
+  --bg:#0A0A18; --panel:#14142C; --inset:#232347; --line:#2C2C44; --line-strong:#37395E;
+  --fg:#D1D2E7; --fg-strong:#F5F5FB; --muted:#8C8FB8; --faint:#666A96;
+  --brand:#A78BFA; --brand-soft:#2E1F5E; --brand-ink:#C4B5FD;
+  --ok:#34D399; --ok-soft:#06402F; --bad:#FB7185; --bad-soft:#4C0519; --warn:#FBBF24; --warn-soft:#451A03; --info:#38BDF8; --info-soft:#082F49; --weak:#E879F9; --weak-soft:#4A044E;
+  --shadow:0 1px 2px rgba(0,0,0,.35),0 10px 28px -16px rgba(0,0,0,.55); color-scheme:dark}}
+:root[data-theme="dark"]{
+  --bg:#0A0A18; --panel:#14142C; --inset:#232347; --line:#2C2C44; --line-strong:#37395E;
+  --fg:#D1D2E7; --fg-strong:#F5F5FB; --muted:#8C8FB8; --faint:#666A96;
+  --brand:#A78BFA; --brand-soft:#2E1F5E; --brand-ink:#C4B5FD;
+  --ok:#34D399; --ok-soft:#06402F; --bad:#FB7185; --bad-soft:#4C0519; --warn:#FBBF24; --warn-soft:#451A03; --info:#38BDF8; --info-soft:#082F49; --weak:#E879F9; --weak-soft:#4A044E;
+  --shadow:0 1px 2px rgba(0,0,0,.35),0 10px 28px -16px rgba(0,0,0,.55); color-scheme:dark}
+*{box-sizing:border-box}
+body{background:var(--bg);color:var(--fg);font-family:var(--f-body);font-size:14px;line-height:1.55;margin:0}
+.wrap{max-width:1440px;margin:0 auto;padding-inline:20px;padding-block:20px 40px}
+h1,h2,h3{color:var(--fg-strong);text-wrap:balance;margin:0}
+h1{font-size:20px;font-weight:650}
+h2{font-size:15px;font-weight:650}
+.mono{font-family:var(--f-mono);font-variant-numeric:tabular-nums}
+button,input,select,textarea{font:inherit;color:inherit}
+button{cursor:pointer}
+:focus-visible{outline:2px solid var(--brand);outline-offset:2px}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:var(--r-panel);box-shadow:var(--shadow)}
+.muted{color:var(--muted)} .small{font-size:12px}
+/* 顶部 */
+.top{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:16px;align-items:end;margin-bottom:14px}
+.mark{display:inline-flex;align-items:center;gap:10px}
+.mark i{width:26px;height:26px;border-radius:8px;background:linear-gradient(135deg,#8B5CF6,#6366F1);display:inline-block}
+.sub{margin-top:4px;color:var(--muted);font-size:13px}
+.conn{font-size:12px;padding:3px 10px;border-radius:999px;border:1px solid var(--line);color:var(--muted);white-space:nowrap}
+.conn.on{color:var(--ok);border-color:var(--ok)} .conn.off{color:var(--warn);border-color:var(--warn)}
+.summary{padding:16px 18px;display:grid;gap:12px;margin-bottom:14px}
+.bar{display:flex;height:10px;border-radius:99px;overflow:hidden;background:var(--inset)}
+.bar span{display:block;height:100%}
+.legend{display:flex;flex-wrap:wrap;gap:6px 18px;font-size:12.5px;color:var(--muted)}
+.legend b{color:var(--fg-strong);font-variant-numeric:tabular-nums;margin-left:4px}
+.dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px;vertical-align:1px}
+.s-none{background:var(--line-strong)} .s-dev{background:var(--info)} .s-ready{background:var(--brand)}
+.s-pass{background:var(--ok)} .s-fail{background:var(--bad)} .s-block{background:var(--warn)} .s-weak{background:var(--weak)}
+/* 页签 */
+.tabs{display:flex;gap:4px;border-bottom:1px solid var(--line);margin-bottom:14px;overflow-x:auto}
+.tabs button{background:none;border:0;padding:9px 14px;color:var(--muted);border-bottom:2px solid transparent;margin-bottom:-1px;white-space:nowrap}
+.tabs button[aria-selected="true"]{color:var(--brand-ink);border-bottom-color:var(--brand);font-weight:600}
+/* 条目页 */
+.grid{display:grid;grid-template-columns:230px minmax(0,1fr) minmax(0,1.15fr);gap:14px;align-items:start}
+.filters{padding:14px;display:grid;gap:14px;position:sticky;top:env(safe-area-inset-top,0px)}
+.fgroup{display:grid;gap:4px}
+.fgroup h3{font-size:12px;color:var(--muted);font-weight:600;letter-spacing:.02em;margin-bottom:2px}
+.fbtn{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:8px;text-align:left;background:none;border:1px solid transparent;border-radius:var(--r-ctl);padding:5px 8px;color:var(--fg)}
+.fbtn:hover{background:var(--inset)}
+.fbtn[aria-pressed="true"]{background:var(--brand-soft);color:var(--brand-ink);border-color:transparent;font-weight:600}
+.fbtn .n{font-size:11.5px;color:var(--muted);font-variant-numeric:tabular-nums}
+.mini{grid-column:1/-1;height:3px;border-radius:9px;background:var(--inset);display:flex;overflow:hidden}
+.mini span{height:100%}
+.search{width:100%;padding:7px 10px;border:1px solid var(--line-strong);border-radius:var(--r-ctl);background:var(--panel)}
+.list{overflow:hidden}
+.list-head{padding:10px 14px;border-bottom:1px solid var(--line);display:flex;justify-content:space-between;gap:8px;font-size:12.5px;color:var(--muted)}
+.row{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:10px;align-items:center;padding:9px 14px;border-bottom:1px solid var(--line);background:none;border-left:0;border-right:0;border-top:0;width:100%;text-align:left;color:var(--fg)}
+.row:hover{background:var(--inset)}
+.row[aria-current="true"]{background:var(--brand-soft)}
+.row .id{font-family:var(--f-mono);font-size:12px;color:var(--muted);min-width:52px}
+.row .t{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.row .meta{display:flex;gap:6px;align-items:center}
+.pill{font-size:11.5px;padding:1px 8px;border-radius:999px;white-space:nowrap;border:1px solid transparent}
+.p-none{background:var(--inset);color:var(--muted)} .p-dev{background:var(--info-soft);color:var(--info)} .p-ready{background:var(--brand-soft);color:var(--brand-ink)}
+.p-pass{background:var(--ok-soft);color:var(--ok)} .p-fail{background:var(--bad-soft);color:var(--bad)} .p-block{background:var(--warn-soft);color:var(--warn)} .p-weak{background:var(--weak-soft);color:var(--weak)}
+.pri{font-family:var(--f-mono);font-size:11px;color:var(--muted);border:1px solid var(--line-strong);border-radius:5px;padding:0 5px}
+.pri.P0{color:var(--bad);border-color:var(--bad)}
+.ms-head{padding:8px 14px;background:var(--inset);font-size:12px;color:var(--muted);font-weight:600;border-bottom:1px solid var(--line)}
+.empty{padding:28px 18px;color:var(--muted);text-align:center}
+/* 详情 */
+.detail{padding:18px 20px;display:grid;gap:16px;position:sticky;top:env(safe-area-inset-top,0px);max-height:calc(100vh - 24px);overflow:auto}
+.detail .hd{display:grid;gap:6px}
+.chips{display:flex;flex-wrap:wrap;gap:6px}
+.chip{font-size:11.5px;padding:1px 8px;border-radius:6px;background:var(--inset);color:var(--muted)}
+.sec h4{margin:0 0 6px;font-size:12.5px;color:var(--muted);font-weight:600}
+.sec ol,.sec ul{margin:0;padding-left:20px;display:grid;gap:3px}
+.box{border:1px solid var(--line);border-radius:10px;padding:12px 14px;display:grid;gap:8px;background:var(--bg)}
+.box.dev{border-color:var(--info)}
+.ev{display:grid;gap:4px;font-size:13px}
+.ev a{color:var(--brand-ink);word-break:break-all}
+.verdict{display:flex;flex-wrap:wrap;gap:8px}
+.vbtn{border:1px solid var(--line-strong);background:var(--panel);border-radius:var(--r-ctl);padding:7px 14px;font-weight:600}
+.vbtn.pass[aria-pressed="true"]{background:var(--ok);border-color:var(--ok);color:#fff}
+.vbtn.fail[aria-pressed="true"]{background:var(--bad);border-color:var(--bad);color:#fff}
+.vbtn.block[aria-pressed="true"]{background:var(--warn);border-color:var(--warn);color:#fff}
+.vbtn.clear{font-weight:400;color:var(--muted)}
+textarea{width:100%;min-height:76px;padding:8px 10px;border:1px solid var(--line-strong);border-radius:var(--r-ctl);background:var(--panel);resize:vertical}
+.btn-primary{background:linear-gradient(135deg,#8B5CF6,#6366F1);color:#fff;border:0;border-radius:var(--r-ctl);padding:7px 16px;font-weight:600}
+.btn-primary:disabled{opacity:.5;cursor:not-allowed}
+.btn-sec{background:var(--panel);border:1px solid var(--line-strong);border-radius:var(--r-ctl);padding:6px 12px}
+.saved{font-size:12px;color:var(--muted)}
+.close-sheet{display:none}
+/* 里程碑 / 配置 */
+.cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:14px}
+.mcard{padding:16px;display:grid;gap:10px}
+.mcard .row2{display:flex;justify-content:space-between;align-items:center;gap:10px}
+.stamp{font-size:12px;padding:3px 10px;border-radius:999px}
+.stamp.yes{background:var(--ok-soft);color:var(--ok)} .stamp.no{background:var(--inset);color:var(--muted)}
+.ctable{width:100%;border-collapse:collapse}
+.ctable th,.ctable td{padding:10px 12px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}
+.ctable th{font-size:12px;color:var(--muted);font-weight:600;background:var(--inset)}
+.tablewrap{overflow-x:auto}
+.toast{position:fixed;left:50%;bottom:calc(20px + env(safe-area-inset-bottom,0px));transform:translateX(-50%);background:var(--fg-strong);color:var(--bg);padding:8px 16px;border-radius:999px;font-size:13px;opacity:0;transition:opacity .2s;pointer-events:none}
+.toast.on{opacity:1}
+.guide{padding:18px 20px;display:grid;gap:10px;max-width:820px}
+.guide p,.guide li{margin:0}
+.guide ul{padding-left:20px;display:grid;gap:4px;margin:0}
+@media (max-width:1100px){.grid{grid-template-columns:200px minmax(0,1fr)}.detail-col{grid-column:1/-1}}
+@media (max-width:720px){
+  .grid{grid-template-columns:minmax(0,1fr)}
+  .filters{position:static}
+  .detail-col{position:fixed;inset:auto 0 0 0;z-index:5;max-height:82vh;display:none}
+  .detail-col.open{display:block}
+  .detail{max-height:82vh;border-radius:16px 16px 0 0;padding-bottom:calc(18px + env(safe-area-inset-bottom,0px))}
+  .close-sheet{display:inline-block}
+  .top{grid-template-columns:minmax(0,1fr)}
+}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&display=swap">
+
+<div class="wrap">
+  <header class="top">
+    <div>
+      <div class="mark"><i aria-hidden="true"></i><h1>claude-hub 验收台</h1></div>
+      <div class="sub">逐条判定、按里程碑签字</div>
+    </div>
+    <span id="conn" class="conn">正在连接判定存储…</span>
+  </header>
+
+  <section class="panel summary" aria-label="总进度">
+    <div class="bar" id="totalBar"></div>
+    <div class="legend" id="legend"></div>
+  </section>
+
+  <nav class="tabs" role="tablist">
+    <button role="tab" data-tab="items" aria-selected="true">验收条目</button>
+    <button role="tab" data-tab="ms" aria-selected="false">里程碑签字</button>
+    <button role="tab" data-tab="cfg" aria-selected="false">配置待办</button>
+    <button role="tab" data-tab="guide" aria-selected="false">怎么验收</button>
+  </nav>
+
+  <section id="tab-items">
+    <div class="grid">
+      <aside class="panel filters" aria-label="筛选">
+        <input id="q" class="search" type="search" placeholder="搜索编号或标题">
+        <div class="fgroup"><h3>状态</h3><div id="fStatus"></div></div>
+        <div class="fgroup"><h3>里程碑</h3><div id="fMs"></div></div>
+        <div class="fgroup"><h3>模块</h3><div id="fMod"></div></div>
+        <div class="fgroup"><h3>优先级</h3><div id="fPri"></div></div>
+      </aside>
+      <div class="panel list"><div class="list-head"><span id="listCount"></span><button id="resetF" class="btn-sec small">清除筛选</button></div><div id="list"></div></div>
+      <div class="detail-col" id="detailCol"><div class="panel detail" id="detail"></div></div>
+    </div>
+  </section>
+
+  <section id="tab-ms" hidden><div class="cards" id="msCards"></div></section>
+  <section id="tab-cfg" hidden><div class="panel tablewrap"><table class="ctable" id="cfgTable"></table></div></section>
+  <section id="tab-guide" hidden>
+    <div class="panel guide">
+      <h2>怎么验收</h2>
+      <ul>
+        <li><b>开发自测通过</b>(紫色)的条目表示开发方已在 本地 board.html(python3 -m http.server 8765,Chrome 1280 宽) 上按步骤自测、证据已贴在详情里,等你判定。</li>
+        <li><b>证据不足</b>(品红)表示开发方标了自测通过,但 Vibe Foreman 核对发现证据对不上:文件不存在、diff 没碰到相关文件、或自测的 build 之后代码又改了。先看核对原因再判定。</li>
+        <li>点开条目,按「步骤」在 本地 board.html(python3 -m http.server 8765,Chrome 1280 宽) 里操作,对照「预期」逐条看;然后点 <b>通过 / 不通过 / 阻塞</b>,不通过请在备注里写看到了什么。</li>
+        <li>你的判定实时保存,开发方会拉取;不通过的条目会成为下一轮修复任务,修好后自测记录更新,状态回到「开发自测通过」等你复验。</li>
+        <li>一个里程碑的 P0 条目全部通过后,在「里程碑签字」页签字,下一个里程碑才开工。</li>
+        <li>需要你提供的账号、凭据、文档、设定在「配置待办」页;凭据请只在目标系统录入,不要写在这里。</li>
+        <li>完整文字版见项目 acceptance 目录的 01-开发规范 / 02-UI验收标准 / 03-功能点与验收标准。</li>
+      </ul>
+    </div>
+  </section>
+</div>
+<div class="toast" id="toast" role="status"></div>
+
+<script>
+const DATA = {"version":"1.0","generated_at":"2026-10-15","project":"claude-hub","doc":{"title_03":"claude-hub 功能点与验收标准(acceptance-board 第一期)","verify_legend":"**验证方式**:UI = Chrome 打开 127.0.0.1 本地服务上的 board.html 实测;命令 = 终端执行 acc 子命令看输出与退出码;单测 = `python3 -m unittest discover -s scripts/acceptance/tests`;线上 = Artifact / ArtifactData 真实往返。","order_note":"开发顺序:M0 生成器 → M1 验收台与同步;每个里程碑签字后才开下一个。","json_name":"items.json"},"env":{"ui":"本地 board.html(python3 -m http.server 8765,Chrome 1280 宽)"},"modules":[{"id":"A","name":"acc 生成器","desc":"items.json 校验与 02/03/board 生成"},{"id":"S","name":"状态与同步","desc":"本地 state 真相源、四列统计、Artifact 同步桥"},{"id":"U","name":"页面 UI","desc":"逐页 UI 验收(通用标准见 02-UI验收标准.md §1)"}],"milestones":[{"id":"M0","name":"生成器","desc":"init / validate / build 可用,artux 数据逐字节一致","after":[]},{"id":"M1","name":"验收台与同步","desc":"在线验收台 + 自测回写 + push/pull","after":["M0"]}],"items":[{"id":"A-01","module":"A","milestone":"M0","priority":"P0","title":"acc init 铺出可直接 build 的目录","desc":"空目录下执行 init,得到 items.json 示例、01/02 模板与 state 五个空集合。","pre":"python3 ≥ 3.11","steps":["在任意 git 仓库执行 acc init --project demo","ls docs/acceptance docs/acceptance/state","接着执行 acc build"],"expect":["输出「acceptance 目录就绪」且退出码 0","state/ 下存在 selftests/verdicts/signoffs/config/audits 五个 json 与 .gitignore","紧接着的 acc build 退出码 0,生成 02/03 两份 md 与 board.html"],"verify":["命令","单测"],"prd":"设计稿 §3.1、§9","page":null,"files":["scripts/acceptance/cli.py","skills/acceptance-board/templates/*"],"check":"python3 -m unittest scripts.acceptance.tests.test_cli","evidence":[],"origin":"prd"},{"id":"A-02","module":"A","milestone":"M0","priority":"P0","title":"validate 拦住不可观测措辞与结构错误","desc":"黑名单词(体验良好/流畅/符合预期/没问题)报错,「正常」只告警;缺字段、重复 id、畸形 JSON 都给中文错误而不是 Python 栈。","pre":"A-01","steps":["把某条 expect 改成「体验良好」后执行 acc validate","把 items 改成 null 后执行 acc validate","把文件改成非法 JSON 后执行 acc validate"],"expect":["第一种输出「✗ … 不可观测措辞」且退出码非 0","第二种输出以 ✗ 开头的中文错误,退出码非 0","三种情况输出里都不含「Traceback」字样"],"verify":["命令","单测"],"prd":"设计稿 §3.2","page":null,"files":["scripts/acceptance/schema.py","scripts/acceptance/cli.py"],"check":"python3 -m unittest scripts.acceptance.tests.test_schema","evidence":[],"origin":"prd"},{"id":"A-03","module":"A","milestone":"M0","priority":"P1","title":"artux 136 条导入后 02/03 与原文逐字节一致","desc":"用 import-json 导入 artux 的 acceptance-items.json(仓库外),build 产物与方案目录里的 02/03 比对。","pre":"本机存在方案目录;数据不进仓库","steps":["acc import-json <方案>/acceptance-items.json --allow-vague --dir <scratch>","复制 _build/02-head.md 后 acc build --allow-vague --dir <scratch>","cmp 产物与方案目录的 02/03"],"expect":["import 输出「已写入 …(136 条)」","cmp 对两份文件都无输出(逐字节相同)"],"verify":["命令"],"prd":"设计稿 §5、§9","page":null,"files":["scripts/acceptance/render.py"],"check":"python3 -m unittest scripts.acceptance.tests.test_render","evidence":[],"origin":"prd"},{"id":"S-01","module":"S","milestone":"M1","priority":"P0","title":"selftest 写入本地状态并进 outbox","desc":"开发方回写一条自测,带证据,落到 state/selftests.json 并排队待推送;note 里含密钥样式字符串时拒绝。","pre":"A-01","steps":["acc selftest A-01 --status dev_pass --note x --evidence e --path docs/acceptance/evidence/A-01.png","cat state/selftests.json state/outbox.json","acc selftest A-01 --status dev_pass --note 'token=abcdefghijklmnopqrstuvwxyz0123456789'"],"expect":["第一次输出「A-01 ← dev_pass @ <sha>,证据 1 条;待推送 1 条」","selftests.json 里 A-01 的 status 为 dev_pass 且 evidence 含 path","第三次退出码 3,输出含「疑似凭据」且文件未改"],"verify":["命令","单测"],"prd":"设计稿 §4.2","page":null,"files":["scripts/acceptance/state.py"],"check":"python3 -m unittest scripts.acceptance.tests.test_state","evidence":[],"origin":"prd"},{"id":"S-02","module":"S","milestone":"M1","priority":"P0","title":"status 四列统计与状态优先级","desc":"维护者判定 > 证据不足(audits.ok=false) > 开发自测通过 > 进行中 > 未开始。","pre":"S-01","steps":["写入一条 dev_pass、一条 dev_pass + audits ok=false、一条 verdict pass","acc status","acc status --json"],"expect":["表头含 开发自测 / 通过 / 不通过 / 证据不足 四列","三条分别落在 ready / weak / pass","--json 的 counts.weak 为 1"],"verify":["命令","单测"],"prd":"设计稿 §4.3","page":null,"files":["scripts/acceptance/state.py","scripts/acceptance/cli.py"],"check":"python3 -m unittest scripts.acceptance.tests.test_state","evidence":[],"origin":"prd"},{"id":"S-03","module":"S","milestone":"M1","priority":"P0","title":"push / pull 与 Artifact 数据库真实往返","desc":"acc push 打印 ArtifactData batch 清单;照单写入线上库后 --done 清空 outbox;ArtifactData list 拉回后 acc pull 吸收,at 新者为准。","pre":"已 acc publish --url;首次推送前先 pull","steps":["acc push 看清单","按清单调用 ArtifactData batch","acc push --done","对五个集合 ArtifactData list → state/_pull","acc pull"],"expect":["push 清单含 selftests 集合的 doc 且 doc_id 等于条目 id","batch 返回成功,线上 selftests 集合可 get 到该 doc","pull 输出「吸收 N 条」且 _pull 目录被清空","本地 selftests.json 内容不被旧数据覆盖"],"verify":["线上","命令"],"prd":"设计稿 §6","page":null,"files":["scripts/acceptance/sync.py"],"check":"python3 -m unittest scripts.acceptance.tests.test_sync","evidence":[],"origin":"prd"},{"id":"S-04","module":"S","milestone":"M1","priority":"P1","title":"gate 列出里程碑缺口","desc":"P0 未通过或未签字时 gate 非空且退出码非 0;全过且签字后为空。","pre":"S-02","steps":["acc gate M0(未判定)","写入 M0 全部 P0 verdict pass + signoff 后 acc gate M0"],"expect":["第一次列出每条 P0 缺口与「未签字」,退出码非 0","第二次输出「M0 可放行」且退出码 0"],"verify":["命令","单测"],"prd":"设计稿 §4.4","page":null,"files":["scripts/acceptance/state.py"],"check":"python3 -m unittest scripts.acceptance.tests.test_state","evidence":[],"origin":"prd"},{"id":"U-W01","module":"U","milestone":"M1","priority":"P0","title":"W01 验收台(新)","desc":"图例四列计数、条目卡片状态芯片、里程碑筛选、抽屉里自测证据与核对块。","pre":"S-02 完成,acc build --with-state","steps":["python3 -m http.server 8765 后 Chrome 打开 board.html","按 02-UI验收标准 §1 逐条检查","亮 / 暗各过一遍","点里程碑筛选、点开一条卡片看抽屉"],"expect":["图例四个计数与 acc status 一致","筛选 M1 后只剩 M1 条目","抽屉显示自测 note、证据链接与「证据不足」原因","控制台无报错","满足通用标准 UG-01 ~ UG-20"],"verify":["UI"],"prd":"设计稿 §7、模板 board.template.html","page":"W01","files":["skills/acceptance-board/templates/board.template.html","scripts/acceptance/board.py"],"evidence":[],"check":null,"origin":"prd"}],"config":[{"id":"C-01","milestone":"M1","title":"验收台 Artifact 地址","desc":"维护者账号下发布的 board Artifact URL,写进 board.json。"}],"drafts":[]};
+const PRELOAD = {"verdicts":{"A-01":{"at":"2026-10-15T00:36:00+08:00","by":"maintainer","note":"维护者复核:init 产物齐全","status":"pass"}},"selftests":{"A-01":{"at":"2026-10-15T00:34:18+08:00","build":"d4cea19","by":"dev","evidence":[{"text":"同上"}],"note":"第二次回写:验证 if_version 路径","status":"dev_pass"},"A-02":{"at":"2026-10-15T00:33:10+08:00","build":"d4cea19","by":"dev","evidence":[{"text":"test_schema 与 test_cli 覆盖黑名单、null 容器、非法 JSON"}],"note":"三种畸形输入各跑一次,输出均无 Traceback","status":"dev_pass"}},"signoffs":{},"config":{},"audits":{}};
+const ST = {
+  none:{t:'未开始',c:'none'}, dev:{t:'开发中',c:'dev'}, ready:{t:'开发自测通过',c:'ready'}, weak:{t:'证据不足',c:'weak'},
+  pass:{t:'已通过',c:'pass'}, fail:{t:'不通过',c:'fail'}, block:{t:'阻塞',c:'block'}
+};
+const ORDER = ['none','dev','ready','weak','pass','fail','block'];
+const S = { verdicts:{}, selftests:{}, signoffs:{}, config:{}, audits:{}, sel:null,
+  f:{status:new Set(),ms:new Set(),mod:new Set(),pri:new Set(),q:''} };
+let db=null, user=null, uid=null, canWrite=true;
+const $=s=>document.querySelector(s);
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const fmt=t=>{if(!t)return'';const d=new Date(t);return isNaN(d)?'':d.toLocaleString('zh-CN',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'})};
+function toast(m){const e=$('#toast');e.textContent=m;e.classList.add('on');clearTimeout(toast.t);toast.t=setTimeout(()=>e.classList.remove('on'),1800)}
+function status(id){
+  const v=S.verdicts[id]; if(v&&['pass','fail','block'].includes(v.status)) return v.status;
+  const s=S.selftests[id];
+  if(s){ if(s.status==='dev_pass'){const a=S.audits[id]; return (a&&a.ok===false)?'weak':'ready'} if(s.status)return'dev'; }
+  return 'none';
+}
+function counts(items){const c={};ORDER.forEach(k=>c[k]=0);items.forEach(i=>c[status(i.id)]++);return c}
+function barHTML(c,total){return ORDER.map(k=>c[k]?`<span class="s-${ST[k].c}" style="width:${c[k]/total*100}%" title="${ST[k].t} ${c[k]}"></span>`:'').join('')}
+
+function renderSummary(){
+  const c=counts(DATA.items),n=DATA.items.length;
+  $('#totalBar').innerHTML=barHTML(c,n);
+  $('#legend').innerHTML=`<span>共 <b>${n}</b> 条</span>`+ORDER.map(k=>`<span><i class="dot s-${ST[k].c}"></i>${ST[k].t}<b>${c[k]}</b></span>`).join('');
+}
+function fbtns(el,key,opts){
+  el.innerHTML=opts.map(o=>{const on=S.f[key].has(o.v);
+    return `<button class="fbtn" data-f="${key}" data-v="${esc(o.v)}" aria-pressed="${on}"><span>${esc(o.l)}</span><span class="n">${o.n}</span>${o.mini?`<span class="mini">${o.mini}</span>`:''}</button>`}).join('');
+}
+function renderFilters(){
+  const it=DATA.items;
+  fbtns($('#fStatus'),'status',ORDER.map(k=>({v:k,l:ST[k].t,n:it.filter(i=>status(i.id)===k).length})));
+  fbtns($('#fMs'),'ms',DATA.milestones.map(m=>{const g=it.filter(i=>i.milestone===m.id);return{v:m.id,l:`${m.id} ${m.name}`,n:g.length,mini:barHTML(counts(g),g.length)}}));
+  fbtns($('#fMod'),'mod',DATA.modules.map(m=>({v:m.id,l:`${m.id} ${m.name}`,n:it.filter(i=>i.module===m.id).length})));
+  fbtns($('#fPri'),'pri',['P0','P1','P2'].map(p=>({v:p,l:p,n:it.filter(i=>i.priority===p).length})));
+}
+function filtered(){
+  const f=S.f,q=f.q.trim().toLowerCase();
+  return DATA.items.filter(i=>(!f.status.size||f.status.has(status(i.id)))&&(!f.ms.size||f.ms.has(i.milestone))&&(!f.mod.size||f.mod.has(i.module))&&(!f.pri.size||f.pri.has(i.priority))&&(!q||(i.id+' '+i.title+' '+i.desc).toLowerCase().includes(q)));
+}
+function renderList(){
+  const it=filtered(); $('#listCount').textContent=`显示 ${it.length} / ${DATA.items.length} 条`;
+  if(!it.length){$('#list').innerHTML='<div class="empty">没有符合筛选的条目。点「清除筛选」看全部。</div>';return}
+  let html='',last='';
+  const msOrder=DATA.milestones.map(m=>m.id);
+  it.slice().sort((a,b)=>msOrder.indexOf(a.milestone)-msOrder.indexOf(b.milestone)).forEach(i=>{
+    if(i.milestone!==last){last=i.milestone;const m=DATA.milestones.find(x=>x.id===last);html+=`<div class="ms-head">${esc(last)} ${esc(m?m.name:'')}</div>`}
+    const s=ST[status(i.id)];
+    html+=`<button class="row" data-id="${esc(i.id)}" aria-current="${S.sel===i.id}"><span class="id">${esc(i.id)}</span><span class="t">${esc(i.title)}</span><span class="meta"><span class="pri ${i.priority}">${i.priority}</span><span class="pill p-${s.c}">${s.t}</span></span></button>`;
+  });
+  $('#list').innerHTML=html;
+}
+function renderDetail(){
+  const i=DATA.items.find(x=>x.id===S.sel), el=$('#detail');
+  if(!i){el.innerHTML='<div class="empty">从左侧列表选择一个条目,查看步骤、预期、开发方自测证据,并给出判定。</div>';return}
+  const v=S.verdicts[i.id]||{}, t=S.selftests[i.id], s=ST[status(i.id)];
+  const mod=DATA.modules.find(m=>m.id===i.module);
+  const ev=t?`<div class="box dev"><h4 style="margin:0;font-size:12.5px;color:var(--info)">开发自测 · ${t.status==='dev_pass'?'通过':t.status==='dev_fail'?'未通过':'进行中'}${t.build?` · <span class="mono">${esc(t.build)}</span>`:''} · ${fmt(t.at)}</h4>${t.note?`<div>${esc(t.note)}</div>`:''}${(t.evidence||[]).length?`<div class="ev">${t.evidence.map(e=>`<div>· ${esc(e.text||'')}${e.url?` <a href="${esc(e.url)}" target="_blank" rel="noopener">${esc(e.url)}</a>`:''}</div>`).join('')}</div>`:''}</div>`
+    :`<div class="box"><span class="muted small">尚无开发自测记录。开发完成并在 本地 board.html(python3 -m http.server 8765,Chrome 1280 宽) 自测后,证据会出现在这里。</span></div>`;
+  const au=S.audits[i.id];
+  const auHtml=au?`<div class="box" style="border-color:var(--${au.ok?'ok':'weak'})"><h4 style="margin:0;font-size:12.5px;color:var(--${au.ok?'ok':'weak'})">Vibe Foreman 核对 · ${au.ok?'通过':'证据不足'}${au.head?` · <span class="mono">${esc(au.head)}</span>`:''} · ${fmt(au.at)}</h4>${(au.reasons||[]).map(r=>`<div>· ${esc(r)}</div>`).join('')}</div>`:'';
+  el.innerHTML=`
+   <div class="hd"><div class="chips"><span class="pill p-${s.c}">${s.t}</span><span class="pri ${i.priority}">${i.priority}</span><span class="chip">${esc(i.milestone)}</span><span class="chip">${esc(i.module)} ${esc(mod?mod.name:'')}</span>${i.page?`<span class="chip">页面 ${esc(i.page)}</span>`:''}</div>
+   <h2><span class="mono muted" style="font-weight:400">${esc(i.id)}</span> ${esc(i.title)}</h2><div>${esc(i.desc)}</div>
+   <div class="small muted">依据:${esc(i.prd)} · 验证方式:${i.verify.map(esc).join(' / ')}</div>
+   <button class="btn-sec small close-sheet" data-close>收起</button></div>
+   <div class="sec"><h4>前置</h4><div>${esc(i.pre)}</div></div>
+   <div class="sec"><h4>步骤</h4><ol>${i.steps.map(x=>`<li>${esc(x)}</li>`).join('')}</ol></div>
+   <div class="sec"><h4>预期</h4><ul>${i.expect.map(x=>`<li>${esc(x)}</li>`).join('')}</ul></div>
+   <div class="sec"><h4>开发自测记录</h4>${ev}${auHtml}</div>
+   <div class="sec"><h4>你的判定${v.at?` <span class="saved">· 上次保存 ${fmt(v.at)}</span>`:''}</h4>
+     <div class="box">
+      <div class="verdict">
+        <button class="vbtn pass" data-v="pass" aria-pressed="${v.status==='pass'}">通过</button>
+        <button class="vbtn fail" data-v="fail" aria-pressed="${v.status==='fail'}">不通过</button>
+        <button class="vbtn block" data-v="block" aria-pressed="${v.status==='block'}">阻塞</button>
+        <button class="vbtn clear" data-v="pending">撤销判定</button>
+      </div>
+      <label class="small muted" for="note">备注(不通过时写看到了什么)</label>
+      <textarea id="note" placeholder="例如:第 2 步回复由 bot_L 发出,不是 bot_T">${esc(v.note||'')}</textarea>
+      <div><button class="btn-primary" id="saveNote">保存备注</button> <span class="saved" id="saveHint"></span></div>
+     </div>
+   </div>`;
+  if(!db||!canWrite){el.querySelectorAll('.vbtn,#saveNote').forEach(b=>b.disabled=true);el.querySelector('#saveHint').textContent=db?'你没有写入权限,只能查看':'判定存储未连接,暂不能保存'}
+}
+function renderMs(){
+  $('#msCards').innerHTML=DATA.milestones.map(m=>{
+    const g=DATA.items.filter(i=>i.milestone===m.id),c=counts(g),p0=g.filter(i=>i.priority==='P0'),p0ok=p0.filter(i=>status(i.id)==='pass').length;
+    const so=S.signoffs[m.id], ready=p0ok===p0.length&&p0.length>0;
+    return `<div class="panel mcard"><div class="row2"><h2>${esc(m.id)} ${esc(m.name)}</h2><span class="stamp ${so&&so.signed?'yes':'no'}">${so&&so.signed?'已签字 '+fmt(so.at):'未签字'}</span></div>
+     ${m.desc?`<div class="small muted">${esc(m.desc)}</div>`:''}
+     <div class="bar">${barHTML(c,g.length)}</div>
+     <div class="small">P0 通过 <b class="mono">${p0ok}/${p0.length}</b> · 共 ${g.length} 条 · 不通过 ${c.fail} · 阻塞 ${c.block}</div>
+     <textarea data-msnote="${esc(m.id)}" placeholder="签字意见(可选)">${esc(so&&so.note||'')}</textarea>
+     <div class="row2"><button class="btn-sec small" data-gofilter="${esc(m.id)}">查看条目</button>
+      ${so&&so.signed?`<button class="btn-sec small" data-unsign="${esc(m.id)}">撤回签字</button>`:`<button class="btn-primary" data-sign="${esc(m.id)}" ${ready&&db&&canWrite?'':'disabled'} title="${ready?'':'P0 条目全部通过后才能签字'}">签字放行</button>`}</div></div>`}).join('');
+}
+function renderCfg(){
+  $('#cfgTable').innerHTML=`<thead><tr><th>编号</th><th>需要时点</th><th>事项</th><th>说明</th><th>状态</th></tr></thead><tbody>`+
+   DATA.config.map(c=>{const s=S.config[c.id]||{};return `<tr><td class="mono">${esc(c.id)}</td><td>${esc(c.milestone)}</td><td><b>${esc(c.title)}</b></td><td class="small">${esc(c.desc)}<textarea data-cfgnote="${esc(c.id)}" placeholder="补充说明(不要填写密钥)" style="margin-top:6px;min-height:44px">${esc(s.note||'')}</textarea></td><td><label style="white-space:nowrap"><input type="checkbox" data-cfg="${esc(c.id)}" ${s.provided?'checked':''} ${db&&canWrite?'':'disabled'}> 已提供</label>${s.at?`<div class="small muted">${fmt(s.at)}</div>`:''}</td></tr>`}).join('')+'</tbody>';
+}
+const typing=s=>{const a=document.activeElement;return a&&a.tagName==='TEXTAREA'&&a.closest(s)};
+function renderAll(){renderSummary();renderFilters();renderList();if(!typing('#detail'))renderDetail();if(!typing('#msCards'))renderMs();if(!typing('#cfgTable'))renderCfg()}
+
+async function write(col,id,body){
+  if(!db){toast('判定存储未连接');return false}
+  try{await db.collection(col).doc(id).set({...body,at:new Date().toISOString(),by:uid||''});return true}
+  catch(e){if(e&&e.code==='invalid_argument'){canWrite=false;toast('你没有写入权限')}else toast('保存失败:'+(e&&e.code||'未知错误'));return false}
+}
+document.addEventListener('click',async ev=>{
+  const b=ev.target.closest('button,input[type=checkbox]'); if(!b)return;
+  if(b.dataset.tab){document.querySelectorAll('.tabs button').forEach(x=>x.setAttribute('aria-selected',x===b));['items','ms','cfg','guide'].forEach(k=>$('#tab-'+k).hidden=k!==b.dataset.tab);try{localStorage.setItem('claude-hubtab',b.dataset.tab)}catch(e){};return}
+  if(b.dataset.f){const s=S.f[b.dataset.f];s.has(b.dataset.v)?s.delete(b.dataset.v):s.add(b.dataset.v);renderFilters();renderList();return}
+  if(b.id==='resetF'){Object.values(S.f).forEach(x=>x instanceof Set&&x.clear());S.f.q='';$('#q').value='';renderFilters();renderList();return}
+  if(b.classList.contains('row')){S.sel=b.dataset.id;renderList();renderDetail();$('#detailCol').classList.add('open');return}
+  if(b.hasAttribute('data-close')){$('#detailCol').classList.remove('open');return}
+  if(b.classList.contains('vbtn')&&S.sel){const id=S.sel,v=b.dataset.v,note=$('#note').value;
+    if(v==='fail'&&!note.trim()){toast('不通过请先在备注里写看到了什么');$('#note').focus();return}
+    if(await write('verdicts',id,{status:v,note})){S.verdicts[id]={status:v,note,at:new Date().toISOString()};renderAll();toast(v==='pending'?'已撤销判定':'已记录:'+ST[v].t)}return}
+  if(b.id==='saveNote'&&S.sel){const id=S.sel,cur=S.verdicts[id]||{},note=$('#note').value;
+    if(await write('verdicts',id,{status:cur.status||'pending',note})){S.verdicts[id]={...cur,status:cur.status||'pending',note,at:new Date().toISOString()};$('#saveHint').textContent='已保存';toast('备注已保存')}return}
+  if(b.dataset.sign||b.dataset.unsign){const id=b.dataset.sign||b.dataset.unsign,signed=!!b.dataset.sign,note=document.querySelector(`[data-msnote="${id}"]`).value;
+    if(await write('signoffs',id,{signed,note})){S.signoffs[id]={signed,note,at:new Date().toISOString()};renderMs();toast(signed?id+' 已签字放行':id+' 已撤回签字')}return}
+  if(b.dataset.gofilter){S.f.ms=new Set([b.dataset.gofilter]);document.querySelector('[data-tab=items]').click();renderFilters();renderList();return}
+  if(b.dataset.cfg){const id=b.dataset.cfg,note=document.querySelector(`[data-cfgnote="${id}"]`).value;
+    if(await write('config',id,{provided:b.checked,note})){S.config[id]={provided:b.checked,note,at:new Date().toISOString()};toast(b.checked?'已标记为已提供':'已取消')}else b.checked=!b.checked;return}
+});
+document.addEventListener('change',async ev=>{const t=ev.target;
+  if(t.dataset&&t.dataset.cfgnote){const id=t.dataset.cfgnote,cur=S.config[id]||{};if(await write('config',id,{provided:!!cur.provided,note:t.value})){S.config[id]={...cur,note:t.value};toast('说明已保存')}}});
+$('#q').addEventListener('input',e=>{S.f.q=e.target.value;renderList()});
+document.addEventListener('keydown',e=>{if(e.key==='Escape')$('#detailCol').classList.remove('open')});
+
+(function init(){
+  try{const t=localStorage.getItem('claude-hubtab');if(t&&t!=='items')setTimeout(()=>{const b=document.querySelector(`[data-tab="${t}"]`);b&&b.click()},0)}catch(e){}
+  const h=(location.hash||'').slice(1); if(h&&DATA.items.some(i=>i.id===h))S.sel=h;
+  if(PRELOAD){for(const k of ['verdicts','selftests','signoffs','config','audits'])if(PRELOAD[k])S[k]=PRELOAD[k];}
+  renderAll();
+  if(!window.claude||!window.claude.use){$('#conn').textContent='离线查看(判定不会保存)';$('#conn').className='conn off';return}
+  Promise.all([claude.use('db'),claude.use('user')]).then(async([d,u])=>{
+    user=u; if(u){try{uid=await u.id()}catch(e){} try{const w=await u.can('data.write');if(w===false)canWrite=false}catch(e){}}
+    if(!d){$('#conn').textContent='判定存储不可用(只读)';$('#conn').className='conn off';renderAll();return}
+    db=d; $('#conn').textContent=canWrite?'判定实时保存':'只读查看';$('#conn').className='conn on';
+    const sub=(col,key)=>db.collection(col).onSnapshot(s=>{const m={};s.docs.forEach(x=>{m[x.id]=x.data()});S[key]=m;renderAll()},e=>{$('#conn').textContent='存储连接中断,请刷新';$('#conn').className='conn off'});
+    sub('verdicts','verdicts');sub('selftests','selftests');sub('signoffs','signoffs');sub('config','config');sub('audits','audits');
+    renderAll();
+  });
+})();
+</script>

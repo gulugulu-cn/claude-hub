@@ -28,6 +28,19 @@ class PushTests(SyncBase):
         self.assertNotIn("if_version", sync.push_manifest(self.tmp)[0])
     def test_chunks(self):
         self.assertEqual([len(c) for c in sync.chunks(list(range(120)), 50)], [50, 50, 20])
+    def test_unknown_version_sentinel_omits_if_version_and_is_reported(self):
+        state.record_selftest(self.tmp, self.d, "G-01", "dev_pass", "abc", "ok", [])
+        sync.save_versions(self.tmp, {"selftests/G-01": sync.UNKNOWN})
+        m = sync.push_manifest(self.tmp)
+        self.assertNotIn("if_version", m[0])
+        self.assertEqual(sync.unknown_version_keys(self.tmp, m), ["selftests/G-01"])
+    def test_set_versions_records_and_validates(self):
+        new = sync.set_versions(self.tmp, ["selftests/G-01=3", "verdicts/G-02=1"])
+        self.assertEqual(new, {"selftests/G-01": 3, "verdicts/G-02": 1})
+        self.assertEqual(sync.versions(self.tmp), {"selftests/G-01": 3, "verdicts/G-02": 1})
+        for bad in ("selftests/G-01", "nope/G-01=1", "selftests/../x=1", "selftests/G-01=0", "selftests/G-01=abc"):
+            with self.assertRaises(ValueError, msg=bad): sync.set_versions(self.tmp, [bad])
+        self.assertEqual(sync.versions(self.tmp), {"selftests/G-01": 3, "verdicts/G-02": 1})  # 坏输入不写盘
     def test_mark_pushed(self):
         state.record_selftest(self.tmp, self.d, "G-01", "dev_pass", "abc", "ok", [])
         sync.push_manifest(self.tmp); sync.mark_pushed(self.tmp)
@@ -58,6 +71,14 @@ class PullTests(SyncBase):
         state.save(self.tmp, "config", {"C-01": {"provided": False, "at": "2026-10-14T20:00:00+08:00"}})
         self.put("config", "C-01", {"provided": True})
         self.assertEqual(sync.absorb_pull(self.tmp, self.tmp / "state" / "_pull")["config"]["kept"], 1)
+    def test_bare_pull_marks_version_unknown_without_downgrading(self):
+        self.put("verdicts", "G-01", {"status": "pass", "at": "2026-10-14T20:00:00+08:00"})
+        self.put("verdicts", "G-02", {"status": "pass", "at": "2026-10-14T20:00:00+08:00"})
+        sync.save_versions(self.tmp, {"verdicts/G-02": 4})
+        sync.absorb_pull(self.tmp, self.tmp / "state" / "_pull")
+        v = sync.versions(self.tmp)
+        self.assertEqual(v["verdicts/G-01"], sync.UNKNOWN)
+        self.assertEqual(v["verdicts/G-02"], 4)
     def test_unknown_collection_ignored(self):
         self.put("junk", "x", {"a": 1})
         r = sync.absorb_pull(self.tmp, self.tmp / "state" / "_pull")
