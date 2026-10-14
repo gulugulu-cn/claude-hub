@@ -24,25 +24,23 @@ class LoadTests(unittest.TestCase):
 
 class StructureTests(unittest.TestCase):
     def test_structure_errors_all_cases(self):
-        raw = {
-            "milestones": ["x"],
-            "items": ["x"],
-            "modules": 5,
-            "milestones": [{"id": "M0", "after": 5}]
-        }
-        errs = schema.structure_errors(raw)
-        # Should report: items[0] not dict, modules not list, milestones[0].after not list
-        self.assertTrue(any("items[0]: 必须是对象" in e for e in errs), errs)
-        self.assertTrue(any("modules 必须是列表" in e for e in errs), errs)
-        self.assertTrue(any("milestones[0]: after 必须是列表" in e for e in errs), errs)
+        errs = schema.structure_errors({"items": ["x"], "modules": 5, "milestones": ["x"]})
+        self.assertIn("items[0]: 必须是对象", errs)
+        self.assertIn("modules 必须是列表", errs)
+        self.assertIn("milestones[0]: 必须是对象", errs)
+        errs = schema.structure_errors({"milestones": [{"id": "M0", "after": 5}]})
+        self.assertIn("milestones[0]: after 必须是列表", errs)
+
+    def test_structure_errors_null_is_error(self):
+        self.assertIn("items 必须是列表", schema.structure_errors({"items": None}))
+        self.assertIn("modules 必须是列表", schema.structure_errors({"modules": None}))
+        self.assertIn("milestones[0]: after 必须是列表",
+                      schema.structure_errors({"milestones": [{"id": "M0", "after": None}]}))
 
     def test_structure_errors_valid_fixture(self):
-        d = schema.load_items(FIX)
-        # Reload the raw JSON to test structure_errors
-        with open(FIX) as f:
+        with open(FIX, encoding="utf-8") as f:
             raw = json.load(f)
-        errs = schema.structure_errors(raw)
-        self.assertEqual(errs, [])
+        self.assertEqual(schema.structure_errors(raw), [])
 
 class ValidateTests(unittest.TestCase):
     def setUp(self):
@@ -228,7 +226,7 @@ class CliTests(unittest.TestCase):
     def test_validate_modules_not_list(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             items_file = Path(tmpdir) / "items.json"
-            items_file.write_text('{"modules":5}', encoding="utf-8")
+            items_file.write_text('{"items":[{"id":"a"}],"modules":5}', encoding="utf-8")
             with contextlib.redirect_stdout(io.StringIO()) as out:
                 ret = cli.main(["--dir", tmpdir, "validate"])
             self.assertEqual(ret, 1)
@@ -244,6 +242,24 @@ class CliTests(unittest.TestCase):
             self.assertEqual(ret, 1)
             self.assertIn("无法读取", out.getvalue())
             self.assertIn("milestones[0]: after 必须是列表", out.getvalue())
+
+    def _run_bad(self, text, fragment):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            (Path(tmpdir) / "items.json").write_text(text, encoding="utf-8")
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                ret = cli.main(["--dir", tmpdir, "validate"])
+            self.assertEqual(ret, 1)
+            self.assertIn("✗ 无法读取", out.getvalue())
+            self.assertIn(fragment, out.getvalue())
+
+    def test_validate_milestones_entry_not_object(self):
+        self._run_bad('{"milestones":["x"]}', "milestones[0]: 必须是对象")
+
+    def test_validate_items_null(self):
+        self._run_bad('{"items":null}', "items 必须是列表")
+
+    def test_validate_milestone_after_null(self):
+        self._run_bad('{"milestones":[{"id":"M0","after":null}]}', "milestones[0]: after 必须是列表")
 
 if __name__ == "__main__":
     unittest.main()

@@ -17,8 +17,8 @@ def structure_errors(raw) -> list[str]:
         return errs  # Can't proceed if top level is invalid
     # Check each container key
     for key in ("modules", "milestones", "items", "config", "drafts"):
-        val = raw.get(key)
-        if val is None: continue  # Optional
+        if key not in raw: continue  # Optional
+        val = raw[key]
         if not isinstance(val, list):
             errs.append(f"{key} 必须是列表")
             continue
@@ -30,9 +30,8 @@ def structure_errors(raw) -> list[str]:
     milestones = raw.get("milestones")
     if isinstance(milestones, list):
         for i, ms in enumerate(milestones):
-            if isinstance(ms, dict):
-                after = ms.get("after")
-                if after is not None and not isinstance(after, list):
+            if isinstance(ms, dict) and "after" in ms:
+                if not isinstance(ms["after"], list):
                     errs.append(f"milestones[{i}]: after 必须是列表")
     return errs
 
