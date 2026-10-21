@@ -54,6 +54,19 @@ acc push --done --version selftests/A2-01=1 --version selftests/A2-03=1
 3. `acc failing` → 每条不通过 / 阻塞都是一个修复任务,修好后重新 `acc selftest … --status dev_pass`(状态会回到「开发自测通过」等复验);
 4. `acc status` 看四列:开发自测 / 通过 / 不通过 / 证据不足。「证据不足」是 Foreman 核对出的,先看核对原因再补证据。
 
+## 4b. 本地验收台:不经 claude.ai,在项目里直接判
+
+维护者说「打开验收台」「本地验收」或没有 Artifact 地址时:
+```bash
+acc serve --open            # 127.0.0.1:8765,用默认浏览器打开;Claude 自己看就不加 --open,用 Chrome 打 http://127.0.0.1:8765/
+acc serve --by 张三 --port 8800
+```
+- 页面右上角显示「本地保存」:判定 / 签字 / 配置勾选直接写进 `docs/acceptance/state/*.json` 并进 outbox,`acc status` / `acc gate` 立刻生效,`acc push` 顺手同步到线上验收台。
+- 每次刷新都按当前 items.json + state 重新渲染,改条目不用重新 build。
+- 本地只能写 verdicts / signoffs / config(维护者三类);selftests 仍走 `acc selftest`。只监听本机,不接受跨站写入。
+- 直接双击 board.html 或用普通静态服务打开,右上角是「离线查看」,只能看不能判;要判就起 `acc serve`。
+- 本地和线上两边都判过时,`acc pull` 按 `at` 新者胜。
+
 ## 5. 里程碑闸门
 
 `acc gate <里程碑>` 为空才能开下一个里程碑。缺口是 P0 未通过或未签字时,**停下来等维护者**,不要自己把条目标通过、不要改 verdicts / signoffs / config(这三个集合只有维护者写)。
@@ -66,7 +79,8 @@ acc push --done --version selftests/A2-01=1 --version selftests/A2-03=1
 
 ## 已知坑
 
-- Chrome 扩展点不进 claude.ai 的 artifact iframe:交互逻辑用本地 `acc build --with-state` 生成的 board.html 验;db 规则用 ArtifactData 的 `as_level` 验。
+- Chrome 扩展点不进 claude.ai 的 artifact iframe:交互逻辑用 `acc serve` 起的本地验收台验(能真写 state);db 规则用 ArtifactData 的 `as_level` 验。
 - board.html 自带 `<meta charset>`,本地直接打开不乱码。
+- `acc serve` 刚打开的一瞬间判定按钮是灰的(在探测本地服务),变成「本地保存」后再点;点了没反应就看右上角状态。
 - 本地 `state/` 是真相源,Artifact 是同步目标;同一 doc 以 `at` 新者为准。推送前先 pull,避免 if_version 冲突。
 - `acc pull` 吸收的是裸文档,只能把 doc 标成「线上已存在、version 未知」;真实 version 要靠 `acc push --done --version` / `acc versions` 从 ArtifactData 结果里抄进来,否则第二次推送必被拒。

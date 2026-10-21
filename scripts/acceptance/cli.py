@@ -2,7 +2,7 @@
 import argparse, datetime, json, subprocess, sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import board, extract, locate, render, schema, state, sync
+import board, extract, locate, render, schema, serve, state, sync
 
 TEMPLATES = Path(__file__).resolve().parents[2] / "skills" / "acceptance-board" / "templates"
 PUBLISH_HELP = """发布 / 更新验收台(由 Claude 用 Artifact 工具执行):
@@ -204,6 +204,20 @@ def cmd_pull(args):
     for s in skipped: print(f"△ 跳过 {s}")
     return 0
 
+def cmd_serve(args):
+    d, _ = _data(args); _state(d)  # 先把 items.json / state 的结构错误挡在启动前
+    try: srv = serve.make_server(d, port=args.port, by=args.by)
+    except OSError as e: raise CliError(f"端口 {args.port} 起不来:{e}(换 --port,或已有 acc serve 在跑)")
+    url = f"http://127.0.0.1:{srv.server_address[1]}/"
+    print(f"本地验收台:{url}\n判定 / 签字 / 配置勾选直接写进 {d / 'state'}(by={args.by}),并进 outbox 待 acc push。Ctrl-C 停止。")
+    if args.open:
+        import webbrowser; webbrowser.open(url)
+    if args.check: srv.server_close(); return 0  # 只验证能起来(测试用)
+    try: srv.serve_forever()
+    except KeyboardInterrupt: print("\n已停止")
+    finally: srv.server_close()
+    return 0
+
 def cmd_extract(args):
     d, data = _data(args, check=False)
     lp = Path(args.ledger) if args.ledger else extract.ledger_path_for(locate.git_root(d) or d.parent.parent)
@@ -250,6 +264,9 @@ def build_parser():
     a.add_argument("--version", action="append", metavar="集合/id=N", help="与 --done 连用:记录 batch 结果里的 version(可重复)"); a.set_defaults(fn=cmd_push)
     s.add_parser("pull", help="吸收拉取结果").set_defaults(fn=cmd_pull)
     a = s.add_parser("versions", help="查看 / 记录线上 doc 的 version(推送 if_version 用)"); a.add_argument("pairs", nargs="*", metavar="集合/id=N"); a.set_defaults(fn=cmd_versions)
+    a = s.add_parser("serve", help="本地验收台:起 127.0.0.1 服务,页面上判定 / 签字直接写进 state/")
+    a.add_argument("--port", type=int, default=8765); a.add_argument("--by", default="local", help="写进判定的 by 字段(默认 local)")
+    a.add_argument("--open", action="store_true", help="起来后用默认浏览器打开"); a.add_argument("--check", action="store_true", help=argparse.SUPPRESS); a.set_defaults(fn=cmd_serve)
     a = s.add_parser("extract", help="从 Foreman 清单导出草稿"); a.add_argument("--ledger"); a.set_defaults(fn=cmd_extract)
     return p
 

@@ -12,7 +12,8 @@ class BoardTests(unittest.TestCase):
 
     def test_template_has_required_markers(self):
         for s in ("{{TITLE}}", "{{SUBTITLE}}", "{{STORAGE_KEY}}", "{{ENV_UI}}", "/*__DATA__*/null",
-                  "/*__STATE__*/null", "weak:{t:'证据不足'", "sub('audits','audits')", "S.audits[i.id]"):
+                  "/*__STATE__*/null", "weak:{t:'证据不足'", "sub('audits','audits')", "S.audits[i.id]",
+                  "fetch('/api/state'", "j.acc_serve!==1", "fetch('/api/write'", "本地保存(写入项目 docs/acceptance/state)", "probeLocal();return}"):
             self.assertIn(s, self.t, s)
         self.assertTrue(self.t.startswith('<meta charset="utf-8">'))
         for bad in ("artux", "v3tab", "云验证机", "云机"):

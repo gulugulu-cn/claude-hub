@@ -228,3 +228,4 @@ cat /tmp/hub-signals/$CHANNEL.result
 | "打开浏览器看 xxx" | 启动浏览器双引擎 |
 | "项目列表" | `bash scripts/welcome.sh` |
 | "给 xxx 生成验收标准" / "验收 xxx" | /acceptance-board skill(acc init → 推导条目 → build → publish) |
+| "打开验收台" / "本地验收" | `acc serve`(默认 8765)后用 Chrome 打开 http://127.0.0.1:8765/,判定直接写进项目 docs/acceptance/state |

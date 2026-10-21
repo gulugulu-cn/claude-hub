@@ -61,6 +61,22 @@ def record_selftest(acc_dir, data, item_id, status, build, note, evidence, by="d
     outbox_add(acc_dir, "selftests", item_id)
     return doc
 
+def record_doc(acc_dir, collection, doc_id, body, by) -> dict:
+    """本地验收台(acc serve)写判定 / 签字 / 配置勾选:校验 → 盖 at/by → 落盘 → 进 outbox。
+    body 只收一层字符串 / 布尔 / 数字,字符串过密钥筛;at 与 by 由服务端决定,调用方传的会被覆盖。"""
+    from schema import SAFE_ID
+    if collection not in COLLECTIONS: raise ValueError(f"集合名不对:{collection}(可用:{', '.join(COLLECTIONS)})")
+    if not isinstance(doc_id, str) or not SAFE_ID.match(doc_id): raise ValueError(f"doc id 不合法:{doc_id!r}")
+    if not isinstance(body, dict): raise ValueError("data 必须是对象")
+    for k, v in body.items():
+        if not isinstance(k, str) or not isinstance(v, (str, bool, int, float)):
+            raise ValueError(f"data.{k} 只能是字符串 / 布尔 / 数字")
+    screen_secrets(*[v for v in body.values() if isinstance(v, str)])
+    doc = {**body, "at": now(), "by": by}
+    docs = load(acc_dir, collection); docs[doc_id] = doc; save(acc_dir, collection, docs)
+    outbox_add(acc_dir, collection, doc_id)
+    return doc
+
 def status_of(item_id, st) -> str:
     v = st.get("verdicts", {}).get(item_id)
     if v and v.get("status") in ("pass", "fail", "block"): return v["status"]

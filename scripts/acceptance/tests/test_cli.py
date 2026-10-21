@@ -160,8 +160,15 @@ class CliTests(unittest.TestCase):
 
     def test_help_lists_all(self):
         r = run("--help", cwd=self.tmp)
-        for c in ("init", "validate", "build", "publish", "import-json", "selftest", "status", "failing", "gate", "push", "pull", "versions", "extract"):
+        for c in ("init", "validate", "build", "publish", "import-json", "selftest", "status", "failing", "gate", "push", "pull", "versions", "serve", "extract"):
             self.assertIn(c, r.stdout)
+
+    def test_serve_check_starts_on_loopback_and_refuses_bad_items(self):
+        run("init", "--project", "demo", cwd=self.tmp)
+        r = run("serve", "--port", "0", "--check", cwd=self.tmp); self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("本地验收台:http://127.0.0.1:", r.stdout); self.assertIn("by=local", r.stdout)
+        (self.acc / "items.json").write_text("{", encoding="utf-8")
+        r = run("serve", "--port", "0", "--check", cwd=self.tmp); self.assertEqual(r.returncode, 1); self.assertIn("无法读取", r.stdout)
 
     def test_versions_subcommand_and_push_done_records(self):
         run("init", "--project", "demo", cwd=self.tmp)
