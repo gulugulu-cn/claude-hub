@@ -1,0 +1,4 @@
+version: 1
+name: claude-hub
+framework: swiftpm
+languages: [swift, bash, javascript]

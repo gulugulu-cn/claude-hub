@@ -59,11 +59,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// 让它去动真的密钥库和真的物化目录是不可接受的。
     private let secrets = DemoFixtures.isEnabled
         ? SharedSecretStore(url: nil, root: DemoFixtures.scratchRoot)
-        : SharedSecretStore()
+        : SharedSecretStore(loadInBackground: true)
     /// 账号密码：只给人看的那一份。和上面那个**没有任何共用的存储或目录**。
     private let credentials = DemoFixtures.isEnabled
         ? CredentialStore(url: nil)
-        : CredentialStore()
+        : CredentialStore(loadInBackground: true)
+    /// 规范检查：跑各项目自己的 guard report，展示、报警。规则不在 Hub 里。
+    private lazy var guards = GuardStore(projects: projects, notifications: notifications, trust: GuardTrustStore())
 
     /// hook 自动安装的结果。设置页要显示 —— 一个默默失败的自动步骤
     /// 比要求用户手动跑一遍更糟。
@@ -133,7 +135,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // 通知点击 → 精准跳回对应会话的终端 tab。
         // 这是本次重写要修的核心 bug：旧实现的 terminal-notifier 拿不到点击回调。
         notifications.onActivate = { [weak self] sessionId in
-            self?.island.jumpAndCollapse(sessionId: sessionId)
+            guard let self else { return }
+            // 规范检查的通知没有会话可跳 —— 打开主窗口的规范检查页看原因。
+            if sessionId.hasPrefix(GuardStore.notificationPrefix) {
+                self.guards.focusRequest = String(sessionId.dropFirst(GuardStore.notificationPrefix.count))
+                self.openMainWindow()
+                return
+            }
+            self.island.jumpAndCollapse(sessionId: sessionId)
         }
         notifications.requestAuthorization()
 
@@ -151,6 +160,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.watchdog.sessionDidStop(
                 sessionId: sessionId, projectPath: projectPath, reply: reply
             )
+            self?.guards.sessionDidStop(projectPath: projectPath)
         }
         // 「验收守望」注入同样归盯梢开关管 —— 一个开关管住所有对会话的干预。
         // 不接这一句的话注入就是无开关的（那正是这次要修的实机事故）。
@@ -210,6 +220,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // 回收器会杀进程，截图模式下绝不能起 —— 演示会话绑不到 pane 所以
         // 实际上也杀不到，但这种"靠另一处的实现细节才安全"的依赖不该留着。
         if !screenshotMode { reaper.start() }
+
+        // 规范检查的拦截事件流。演示模式下没有真项目，不起。
+        if !DemoFixtures.isEnabled { guards.start() }
 
         island.show()
         installStatusItem()
@@ -290,6 +303,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         stalls.stop()
         watchdog.stop()
+        guards.stop()
         approvalObserver?.cancel()
         approvals.stopOrphanSweep()
         prompts.stopOrphanSweep()
@@ -379,6 +393,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             reaper: reaper,
             secrets: secrets,
             credentials: credentials,
+            guards: guards,
             channels: hooks.channels,
             onJump: { [weak self] sessionId in
                 self?.store.jump(to: sessionId)
@@ -388,8 +403,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         )
 
+        // 截图用：`HUB_WINDOW_SIZE=1000x2400` 把窗口一次拉到能装下整页，
+        // 不用去驱动滚动（窗口常常在另一个桌面空间里，点不到）。
+        let size = ProcessInfo.processInfo.environment["HUB_WINDOW_SIZE"]
+            .map { $0.split(separator: "x").compactMap { Double($0) } }
+            .flatMap { $0.count == 2 ? CGSize(width: $0[0], height: $0[1]) : nil }
+            ?? CGSize(width: 940, height: 640)
         let window = NSWindow(
-            contentRect: CGRect(x: 0, y: 0, width: 940, height: 640),
+            contentRect: CGRect(origin: .zero, size: size),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered,
             defer: false

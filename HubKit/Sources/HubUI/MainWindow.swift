@@ -10,6 +10,7 @@ public enum DashboardSection: String, CaseIterable, Identifiable, Sendable {
     case sessions = "会话"
     case acceptance = "验收"
     case projects = "项目"
+    case guards = "规范检查"
     // 两个密钥相关的分区**刻意分开两行**，不合成一个「凭据」页：
     // 一个的值会写成明文文件给 AI 用，一个绝不给任何自动化看到。
     // 放进同一个页面只会让人以为它们是一回事，然后把线上库的密码填错地方。
@@ -28,6 +29,7 @@ public enum DashboardSection: String, CaseIterable, Identifiable, Sendable {
         case "sessions": return .sessions
         case "acceptance": return .acceptance
         case "projects": return .projects
+        case "guard": return .guards
         case "secrets": return .secrets
         case "credentials": return .credentials
         case "usage": return .usage
@@ -42,6 +44,7 @@ public enum DashboardSection: String, CaseIterable, Identifiable, Sendable {
         case .sessions: return "bolt.horizontal.circle"
         case .acceptance: return "checklist"
         case .projects: return "folder"
+        case .guards: return "ruler"
         case .secrets: return "key.fill"
         case .credentials: return "lock.fill"
         case .usage: return "chart.bar"
@@ -74,6 +77,7 @@ public struct MainWindowView: View {
     @Bindable var reaper: SessionReaper
     @Bindable var secrets: SharedSecretStore
     @Bindable var credentials: CredentialStore
+    @Bindable var guards: GuardStore
     let channels: HookChannelMonitor
     let onJump: (String) -> Void
     let onLaunch: (Project, LaunchMode) -> Void
@@ -106,6 +110,7 @@ public struct MainWindowView: View {
         reaper: SessionReaper,
         secrets: SharedSecretStore,
         credentials: CredentialStore,
+        guards: GuardStore,
         channels: HookChannelMonitor,
         onJump: @escaping (String) -> Void,
         onLaunch: @escaping (Project, LaunchMode) -> Void
@@ -123,6 +128,7 @@ public struct MainWindowView: View {
         self.reaper = reaper
         self.secrets = secrets
         self.credentials = credentials
+        self.guards = guards
         self.channels = channels
         self.onJump = onJump
         self.onLaunch = onLaunch
@@ -132,6 +138,7 @@ public struct MainWindowView: View {
         NavigationSplitView {
             List(DashboardSection.allCases, selection: $section) { item in
                 Label(item.rawValue, systemImage: item.symbol)
+                    .badge(item == .guards ? guards.attentionCount : 0)
                     .tag(item)
             }
             .navigationSplitViewColumnWidth(min: 190, ideal: 210, max: 260)
@@ -141,6 +148,10 @@ public struct MainWindowView: View {
         }
         // 单一强调色，和岛里 busy 的蓝一致，形成跨形态的一致性。
         .tint(IslandTheme.busy)
+        // 点了规范检查的通知：切到那一页，GuardPane 自己去选中项目。
+        .onChange(of: guards.focusRequest, initial: true) { _, path in
+            if path != nil { section = .guards }
+        }
     }
 
     @ViewBuilder
@@ -167,6 +178,8 @@ public struct MainWindowView: View {
                 projects: projects, store: store, git: git,
                 closedSessions: closedSessions, secrets: secrets, onLaunch: onLaunch
             )
+        case .guards:
+            GuardPane(guards: guards)
         case .secrets:
             SecretsPane(secrets: secrets, projects: projects)
         case .credentials:

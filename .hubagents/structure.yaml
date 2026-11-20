@@ -1,0 +1,82 @@
+# claude-hub 的目录结构声明（初稿，联调验证中）。
+version: 1
+ignore:
+  buildDirs: [.build, node_modules, .venv, dist]
+  junkFiles: [".DS_Store", "*.log"]
+  localOnly: [projects.yaml, .claude/]
+naming:
+  appliesTo: ["HubKit/Sources/**"]
+  codeExtensions: [swift]
+  bannedStems: [Utils, Helpers, Common, Misc, Manager]
+  bannedSuffixes: [V2, New, Old, Copy]
+  suffixSeparators: [""]
+slots:
+  - id: root
+    pattern: ""
+    title: 仓库根
+    files: [.gitignore, CLAUDE.md, CONTRIBUTING.md, LICENSE, README.md, projects.yaml.example]
+  - id: hubkit
+    pattern: HubKit/
+    title: Swift 包
+    files: [Package.swift, Package.resolved, NOTES.md]
+  - id: sources
+    pattern: HubKit/Sources/{pascal}/
+    title: 一个 Swift 模块
+    files: ["{pascal}.swift", main.swift]
+  - id: hubctl
+    pattern: HubKit/Sources/hubctl/
+    title: hubctl 可执行
+    files: [main.swift]
+  - id: tests
+    pattern: HubKit/Tests/{pascal}Tests/
+    title: 一个测试目标
+    files: ["{pascal}Tests.swift"]
+  - id: scripts
+    pattern: scripts/
+    title: 脚本
+    files: ["{kebab}.{ext:sh|swift}"]
+    dirs:
+      - pattern: "{kebab}/"
+        depth: any
+        files: ["{name}"]
+  - id: hubagents-config
+    pattern: .hubagents/
+    title: Hub 项目规范配置
+    files: [project.yaml, structure.yaml, rules.yaml]
+  - id: hubagents
+    pattern: hubagents/
+    title: .hubagents 检查器（Node）
+    files: [package.json, package-lock.json]
+    dirs:
+      - pattern: "{bin|src|test}/"
+        files: ["{kebab}.mjs", "{kebab}.test.mjs"]
+  - id: skills
+    pattern: skills/{kebab}/
+    title: 一个 skill
+    files: [SKILL.md]
+    dirs:
+      - pattern: ""
+        depth: any
+        files: ["{name}"]
+  - id: docs
+    pattern: docs/
+    title: 文档
+    files: ["{kebab|any}.md"]
+    dirs:
+      - pattern: ""
+        depth: any
+        files: ["{name}"]
+  - id: resources
+    pattern: Resources/
+    title: 资源
+    files: ["{name}"]
+  - id: memory
+    pattern: memory/
+    title: 记忆
+    files: ["{name}"]
+limits:
+  - kind: file-lines
+    limit: 1500
+    warnAt: 800
+    extensions: [swift, mjs]
+    title: 单个源文件行数

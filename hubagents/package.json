@@ -1,0 +1,11 @@
+{
+  "name": "hubagents",
+  "version": "0.1.0",
+  "description": "Hub 项目规范配置（.hubagents/）的通用检查器：目录结构、命名、体量。规则来自项目声明，检查器不内置任何项目规则。",
+  "type": "module",
+  "bin": { "hubagents": "bin/hubagents.mjs" },
+  "engines": { "node": ">=18" },
+  "scripts": { "test": "node --test test/*.test.mjs" },
+  "dependencies": { "yaml": "2.6.1" },
+  "license": "MIT"
+}
