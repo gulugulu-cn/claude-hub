@@ -163,7 +163,7 @@ struct CloneProjectSheet: View {
                 .padding(.horizontal, 8)
                 .padding(.vertical, 3)
                 .background(
-                    selected ? Color.accentColor.opacity(0.18) : Color.black.opacity(0.05),
+                    selected ? Color.accentColor.opacity(0.18) : Color.primary.opacity(0.07),
                     in: .capsule
                 )
                 .foregroundStyle(selected ? Color.accentColor : .secondary)
@@ -228,7 +228,7 @@ struct CloneProjectSheet: View {
                 }
             }
             .frame(height: 170)
-            .background(Color.black.opacity(0.04), in: .rect(cornerRadius: 6))
+            .background(Color.primary.opacity(0.07), in: .rect(cornerRadius: 6))
         }
     }
 
@@ -241,7 +241,7 @@ struct CloneProjectSheet: View {
         }
         .padding(8)
         .frame(maxHeight: 150)
-        .background(Color.black.opacity(0.05), in: .rect(cornerRadius: 6))
+        .background(Color.primary.opacity(0.07), in: .rect(cornerRadius: 6))
     }
 
     private var buttons: some View {

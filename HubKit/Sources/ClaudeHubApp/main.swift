@@ -3,6 +3,7 @@ import HubCore
 import HubIPC
 import HubProbe
 import HubProjects
+import HubPublisher
 import HubUI
 import SwiftUI
 
@@ -26,7 +27,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let prompts = AgentPromptCoordinator()
     private let notifications = HubNotificationCenter()
     private let placement = IslandPlacementStore()
-    private let acceptance = AcceptanceStore()
+    /// 演示模式不落盘：否则截图时显示的是真实清单，演示数据也会写进真实清单。
+    private let acceptance = DemoFixtures.isEnabled ? AcceptanceStore(directory: nil) : AcceptanceStore()
     /// 轮次时间轴：一轮 = 用户敲回车到 Claude 收工，观察者视角落盘。
     private let rounds = RoundStore()
     private let verifierSettings = VerifierSettings()
@@ -64,12 +66,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let credentials = DemoFixtures.isEnabled
         ? CredentialStore(url: nil)
         : CredentialStore()
+    /// 发布器的 API Key。和上面两个也不共用存储：只进沙盒里 CLI 的环境。
+    private let publisher = DemoFixtures.isEnabled
+        ? PublisherStore(url: nil)
+        : PublisherStore()
 
     /// hook 自动安装的结果。设置页要显示 —— 一个默默失败的自动步骤
     /// 比要求用户手动跑一遍更糟。
     private var hookInstall: HookInstaller.Outcome = .alreadyCorrect
 
     private var statusItem: NSStatusItem?
+    private var statusMenu: NSMenu?
     private var mainWindow: NSWindow?
     private var approvalObserver: Task<Void, Never>?
 
@@ -83,11 +90,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // `.regular` 能自己 activate，代价只是截图那几秒 Dock 里多个图标。
         let screenshotWindow = ProcessInfo.processInfo.environment["HUB_OPEN_WINDOW"] == "1"
         NSApp.setActivationPolicy(screenshotWindow ? .regular : .accessory)
+        EditMenu.install()
 
         // 必须在任何一次读取之前把合成数据写到盘上。
         if DemoFixtures.isEnabled {
             DemoFixtures.materialize()
             DemoFixtures.seed(secrets: secrets, credentials: credentials)
+            projects.load()
+            DemoFixtures.seedWorkshop(acceptance: acceptance, publisher: publisher, projects: projects)
         }
 
         // 总开关 → verifier actor。
@@ -338,8 +348,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(
             withTitle: "退出 Vibe Foreman", action: #selector(quit), keyEquivalent: "q"
         ).target = self
-        item.menu = menu
+        // 不把菜单挂在 item 上：挂了之后左键也只会弹菜单。
+        statusMenu = menu
+        item.button?.target = self
+        item.button?.action = #selector(statusItemClicked)
+        item.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
         statusItem = item
+    }
+
+    @objc private func statusItemClicked() {
+        let event = NSApp.currentEvent
+        let click = StatusItemClick.action(
+            for: event?.type ?? .leftMouseUp, modifiers: event?.modifierFlags ?? []
+        )
+        switch click {
+        case .openWindow:
+            openMainWindow()
+        case .showMenu:
+            // 临时挂上再点一下，系统会把菜单摆在图标正下方；用完摘掉，左键才不会又变成菜单。
+            statusItem?.menu = statusMenu
+            statusItem?.button?.performClick(nil)
+            statusItem?.menu = nil
+        }
     }
 
     @objc private func refresh() {
@@ -379,6 +409,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             reaper: reaper,
             secrets: secrets,
             credentials: credentials,
+            publisher: publisher,
             channels: hooks.channels,
             onJump: { [weak self] sessionId in
                 self?.store.jump(to: sessionId)
@@ -388,18 +419,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         )
 
+        // 截图用：排版要在最小、默认、很大三种尺寸下都检查，不能只看默认那一种。
+        let requested = (ProcessInfo.processInfo.environment["HUB_WINDOW_SIZE"] ?? "")
+            .split(separator: "x").compactMap { Double($0) }
+        let size = requested.count == 2
+            ? CGSize(width: requested[0], height: requested[1]) : CGSize(width: 940, height: 640)
         let window = NSWindow(
-            contentRect: CGRect(x: 0, y: 0, width: 940, height: 640),
+            contentRect: CGRect(origin: .zero, size: size),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered,
             defer: false
         )
         window.title = "Vibe Foreman"
         window.titlebarAppearsTransparent = true
+        IslandTheme.applyChrome(to: window)
         window.contentView = NSHostingView(rootView: root)
         window.center()
         window.isReleasedWhenClosed = false
-        window.minSize = CGSize(width: 780, height: 520)
+        window.minSize = CGSize(width: 860, height: 560)
 
         mainWindow = window
         NSApp.activate(ignoringOtherApps: true)

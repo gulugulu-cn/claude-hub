@@ -92,7 +92,8 @@ struct CredentialsPane: View {
                 Text("不属于任何项目").font(.system(size: 12)).tag(Scope.orphans)
             }
         }
-        .listStyle(.sidebar)
+        .listStyle(.inset)
+            .scrollContentBackground(.hidden)
         .frame(width: 220)
     }
 

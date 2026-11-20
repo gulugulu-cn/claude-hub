@@ -1,5 +1,6 @@
 import HubIPC
 import HubProjects
+import HubPublisher
 import XCTest
 @testable import HubUI
 
@@ -26,7 +27,7 @@ final class SensitivePathsAgreementTests: XCTestCase {
 
     /// 两个库的密文本体改了名，同上。
     func testVaultFilesAreCovered() {
-        for url in [SharedSecretStore.defaultURL, CredentialStore.defaultURL] {
+        for url in [SharedSecretStore.defaultURL, CredentialStore.defaultURL, PublisherStore.defaultURL] {
             XCTAssertTrue(
                 SensitivePaths.matches(url.path),
                 "SensitivePaths 认不出密钥库文件：\(url.path)"

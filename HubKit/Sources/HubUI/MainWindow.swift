@@ -3,13 +3,16 @@ import HubCore
 import HubIPC
 import HubProbe
 import HubProjects
+import HubPublisher
 import SwiftUI
 
 /// 主窗口的分区。
 public enum DashboardSection: String, CaseIterable, Identifiable, Sendable {
+    case workshop = "车间"
     case sessions = "会话"
     case acceptance = "验收"
     case projects = "项目"
+    case publisher = "发布"
     // 两个密钥相关的分区**刻意分开两行**，不合成一个「凭据」页：
     // 一个的值会写成明文文件给 AI 用，一个绝不给任何自动化看到。
     // 放进同一个页面只会让人以为它们是一回事，然后把线上库的密码填错地方。
@@ -25,9 +28,11 @@ public enum DashboardSection: String, CaseIterable, Identifiable, Sendable {
     /// 而且 `HUB_ISLAND_STATE` 那批已有的形态名也全是英文。
     static func fromShortName(_ name: String?) -> DashboardSection? {
         switch name {
+        case "workshop": return .workshop
         case "sessions": return .sessions
         case "acceptance": return .acceptance
         case "projects": return .projects
+        case "publisher": return .publisher
         case "secrets": return .secrets
         case "credentials": return .credentials
         case "usage": return .usage
@@ -39,9 +44,11 @@ public enum DashboardSection: String, CaseIterable, Identifiable, Sendable {
 
     var symbol: String {
         switch self {
+        case .workshop: return "rectangle.3.group"
         case .sessions: return "bolt.horizontal.circle"
         case .acceptance: return "checklist"
         case .projects: return "folder"
+        case .publisher: return "paperplane"
         case .secrets: return "key.fill"
         case .credentials: return "lock.fill"
         case .usage: return "chart.bar"
@@ -74,6 +81,7 @@ public struct MainWindowView: View {
     @Bindable var reaper: SessionReaper
     @Bindable var secrets: SharedSecretStore
     @Bindable var credentials: CredentialStore
+    @Bindable var publisher: PublisherStore
     let channels: HookChannelMonitor
     let onJump: (String) -> Void
     let onLaunch: (Project, LaunchMode) -> Void
@@ -84,7 +92,12 @@ public struct MainWindowView: View {
         rawValue: ProcessInfo.processInfo.environment["HUB_WINDOW_SECTION"] ?? ""
     ) ?? DashboardSection.fromShortName(
         ProcessInfo.processInfo.environment["HUB_WINDOW_SECTION"]
-    ) ?? .sessions
+    ) ?? .workshop
+    /// 「发布」页当前选中的仓库。车间里点打包或上线那一格时写它。
+    @State private var publishRepo: String?
+    /// 是不是从车间点进来的。是的话页面顶上给一条返回的路 ——
+    /// 点一格进去看一眼再回来是最常见的动作，不能让人去侧栏里找「车间」。
+    @State private var cameFromWorkshop = false
     @State private var search = ""
     /// 当前在「验收」页看的是哪个项目。会话行的「清单」按钮会写它。
     @State private var ledgerPath: String?
@@ -106,6 +119,7 @@ public struct MainWindowView: View {
         reaper: SessionReaper,
         secrets: SharedSecretStore,
         credentials: CredentialStore,
+        publisher: PublisherStore,
         channels: HookChannelMonitor,
         onJump: @escaping (String) -> Void,
         onLaunch: @escaping (Project, LaunchMode) -> Void
@@ -123,29 +137,101 @@ public struct MainWindowView: View {
         self.reaper = reaper
         self.secrets = secrets
         self.credentials = credentials
+        self.publisher = publisher
         self.channels = channels
         self.onJump = onJump
         self.onLaunch = onLaunch
     }
 
     public var body: some View {
-        NavigationSplitView {
-            List(DashboardSection.allCases, selection: $section) { item in
-                Label(item.rawValue, systemImage: item.symbol)
-                    .tag(item)
+        HStack(spacing: 0) {
+            rail
+            VStack(spacing: 0) {
+                if cameFromWorkshop, section != .workshop { backBar }
+                detail
             }
-            .navigationSplitViewColumnWidth(min: 190, ideal: 210, max: 260)
-        } detail: {
-            detail
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .background(IslandTheme.windowBackground)
         }
         // 单一强调色，和岛里 busy 的蓝一致，形成跨形态的一致性。
         .tint(IslandTheme.busy)
+        .preferredColorScheme(.dark)
+    }
+
+    private var backBar: some View {
+        HStack(spacing: 0) {
+            Button {
+                section = .workshop
+                cameFromWorkshop = false
+            } label: {
+                Label("车间", systemImage: "chevron.left")
+                    .font(.system(size: 12, weight: .medium))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(IslandTheme.surface, in: .capsule)
+                    .contentShape(.capsule)
+            }
+            .buttonStyle(.plain)
+            .keyboardShortcut("[", modifiers: .command)
+            .help("回到车间（⌘[）")
+            Spacer()
+        }
+        .padding(.leading, 20)
+        .padding(.top, 10)
+    }
+
+    /// 左边一条图标栏。导航退到边上，把宽度让给内容 ——
+    /// 原来 210pt 的文字侧栏占了窗口近四分之一，而它只是九个入口。
+    private var rail: some View {
+        VStack(spacing: 2) {
+            ForEach(DashboardSection.allCases.filter { $0 != .settings }) { item in
+                railButton(item)
+            }
+            Spacer(minLength: 0)
+            railButton(.settings)
+        }
+        .padding(.top, 12)
+        .padding(.bottom, 12)
+        .frame(width: 76)
+        .background(IslandTheme.panel.ignoresSafeArea())
+    }
+
+    private func railButton(_ item: DashboardSection) -> some View {
+        Button {
+            section = item
+            // 自己从侧栏切的，就不是「进去看一眼」了，不再显示返回。
+            cameFromWorkshop = false
+        } label: {
+            VStack(spacing: 3) {
+                Image(systemName: item.symbol).font(.system(size: 16, weight: .medium))
+                Text(item.rawValue).font(.system(size: 9, weight: .medium)).lineLimit(1)
+            }
+            .frame(width: 62, height: 44)
+            .foregroundStyle(section == item ? AnyShapeStyle(IslandTheme.busy) : AnyShapeStyle(.secondary))
+            .background(
+                section == item ? IslandTheme.busy.opacity(0.16) : .clear,
+                in: .rect(cornerRadius: 10, style: .continuous)
+            )
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .help(item.rawValue)
     }
 
     @ViewBuilder
     private var detail: some View {
         switch section {
+        case .workshop:
+            WorkshopPane(
+                store: store, projects: projects, acceptance: acceptance, publisher: publisher,
+                onJump: onJump,
+                onOpen: { target, selected in
+                    if target == .acceptance, let selected { ledgerPath = selected }
+                    if target == .publisher, let selected { publishRepo = selected }
+                    cameFromWorkshop = true
+                    section = target
+                }
+            )
         case .sessions:
             SessionsPane(
                 store: store, projects: projects, onJump: onJump,
@@ -167,6 +253,8 @@ public struct MainWindowView: View {
                 projects: projects, store: store, git: git,
                 closedSessions: closedSessions, secrets: secrets, onLaunch: onLaunch
             )
+        case .publisher:
+            PublisherPane(publisher: publisher, projects: projects, selection: $publishRepo)
         case .secrets:
             SecretsPane(secrets: secrets, projects: projects)
         case .credentials:
@@ -186,6 +274,44 @@ public struct MainWindowView: View {
 }
 
 // MARK: - 通用零件
+
+/// 各状态有几个会话。颜色和岛上小人脚下那根条是同一套。
+struct SidebarStatus: View {
+    let store: SessionStore
+
+    private var counts: [(SessionStatus, Int)] {
+        [SessionStatus.busy, .waiting, .shell, .idle].compactMap { status in
+            let count = store.sessions.filter { $0.status == status }.count
+            return count > 0 ? (status, count) : nil
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 10) {
+            if counts.isEmpty {
+                Text("没有会话").foregroundStyle(.tertiary)
+            }
+            ForEach(counts, id: \.0) { status, count in
+                HStack(spacing: 4) {
+                    Capsule().fill(IslandTheme.color(for: status)).frame(width: 12, height: 4)
+                    Text("\(count)").monospacedDigit().foregroundStyle(.secondary)
+                }
+                .help(Self.label(status))
+            }
+        }
+        .font(.system(size: 11, weight: .medium))
+        .fixedSize()
+    }
+
+    private static func label(_ status: SessionStatus) -> String {
+        switch status {
+        case .busy: return "正在干活"
+        case .waiting: return "在等你"
+        case .shell: return "在跑命令"
+        case .idle, .unknown: return "空闲"
+        }
+    }
+}
 
 /// 页面大标题。28pt rounded 是 iOS 26 的大标题语言。
 struct PaneHeader: View {
@@ -295,10 +421,11 @@ struct Card<Content: View>: View {
         content
             .padding(14)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                .background.secondary,
-                in: .rect(cornerRadius: 14, style: .continuous)
-            )
+            .background(IslandTheme.surface, in: .rect(cornerRadius: 14, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(IslandTheme.hairline)
+            }
     }
 }
 

@@ -64,7 +64,8 @@ struct SecretsPane: View {
                     .tag(group.id)
                 }
             }
-            .listStyle(.sidebar)
+            .listStyle(.inset)
+            .scrollContentBackground(.hidden)
 
             HStack(spacing: 6) {
                 TextField("新建组（飞书、领星…）", text: $newGroupName)
