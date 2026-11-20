@@ -1,3 +1,4 @@
+import HubPublisher
 import Foundation
 import HubCore
 import HubProbe
@@ -158,6 +159,86 @@ public enum DemoFixtures {
     ///
     /// 截图脚本会反复起停 app，绝不能让它去动真的 `~/.vibe-foreman` ——
     /// 那里面是用户的真密钥，而 `reconcile` 是会删文件的。
+    /// 车间和发布页的演示数据：四站都要有东西，而且故意放了「难看」的情况 ——
+    /// 上千条的清单、各种打包状态、吃紧的服务器。排版在这些情况下不能挤、不能叠。
+    @MainActor
+    public static func seedWorkshop(acceptance: AcceptanceStore, publisher: PublisherStore, projects: ProjectStore) {
+        let repos = RepoGrouping.group(projects.projects)
+        func repo(_ name: String) -> PublishRepo? { repos.first { $0.name == name } }
+        func ledgerPath(_ name: String) -> String? {
+            repo(name)?.checkouts.first.map {
+                AcceptanceStore.projectPath(forCWD: $0.project.expandedPath, projects: projects)
+            }
+        }
+        func items(_ counts: [(AcceptanceItem.Status, Int)]) -> [AcceptanceItem] {
+            counts.flatMap { status, count in
+                (0..<count).map {
+                    AcceptanceItem(text: "演示要点 \(status.rawValue) \($0)", origin: .userPrompt, status: status)
+                }
+            }
+        }
+        let ledgers: [(String, [(AcceptanceItem.Status, Int)])] = [
+            ("storefront", [(.accepted, 7), (.claimed, 3), (.disputed, 2), (.open, 1620)]),
+            ("billing-service", [(.accepted, 10)]),
+            ("api-gateway", [(.accepted, 11), (.claimed, 1), (.open, 2)]),
+            ("design-system", [(.accepted, 3), (.disputed, 2), (.open, 4)]),
+            ("admin-console", [(.accepted, 8)]),
+        ]
+        for (name, counts) in ledgers {
+            guard let path = ledgerPath(name) else { continue }
+            for item in items(counts) { acceptance.add(item, to: path) }
+        }
+
+        let pin = HostKeyPin(knownHostsLines: [], fingerprints: [.init(keyType: "ED25519", sha256: "SHA256:demo")])
+        let build = PublishServer(name: "构建机", host: "10.0.0.8", user: "deploy", role: .build, hostKey: pin)
+        let staging = PublishServer(name: "测试机", host: "10.0.0.9", user: "deploy", role: .staging, hostKey: pin)
+        let production = PublishServer(name: "韩国生产", host: "10.0.0.10", user: "deploy", role: .production, hostKey: pin)
+        let spare = PublishServer(name: "备用机", host: "10.0.0.11", user: "deploy", role: .staging)
+        let healthy = "os=Linux 5.15.0-91-generic x86_64\nload=0.42\ncpus=4\nmem=2100 7950\ndisk=41% 48000000\ndocker=3\nuptime=3888000"
+        let strained = "os=Linux 5.15.0-91-generic x86_64\nload=3.10\ncpus=4\nmem=7300 7950\ndisk=93% 2400000\ndocker=6\nuptime=864000"
+
+        var configs: [String: ProjectPublishConfig] = [:]
+        var sessions: [String: PublishSession] = [:]
+        let plan = PublishPlan(
+            summary: "Node 服务，构建后把 dist 同步到服务器，用 pm2 重启。",
+            build: [.init(title: "安装依赖", command: "npm ci"), .init(title: "构建", command: "npm run build")],
+            artifacts: ["dist/"],
+            deploy: [.init(title: "备份现有版本", command: "cp -a /srv/app /srv/app.bak")],
+            risks: ["没有健康检查地址，上线后需要人工确认"]
+        )
+        let stages: [(String, PublishSession.Stage, PublishServer?)] = [
+            ("billing-service", .building, staging),
+            ("api-gateway", .awaitingApproval, staging),
+            ("admin-console", .succeeded, production),
+            ("design-system", .failed("npm run build 退出码 1"), nil),
+            ("storefront", .idle, production),
+            ("mobile-app", .awaitingApproval, nil),
+        ]
+        // 一个「AI 认为发不了」的例子：确认按钮是灰的，原因要就地说清。
+        let blocked = PublishPlan(
+            summary: "iOS 应用，需要用钥匙串里的证书签名。",
+            build: [],
+            blockers: ["打包要用钥匙串里的签名证书，沙盒读不到钥匙串", "没有找到导出配置 ExportOptions.plist"]
+        )
+        for (name, stage, server) in stages {
+            guard let id = repo(name)?.id else { continue }
+            configs[id] = ProjectPublishConfig(targetServerID: server?.id, remotePath: "/srv/\(name)")
+            guard stage != .idle else { continue }
+            sessions[id] = .demo(
+                stage: stage, plan: name == "mobile-app" ? blocked : plan,
+                artifacts: stage == .succeeded
+                    ? [.init(path: "dist/server.js", size: 482_113, sha256: String(repeating: "ab12", count: 16)),
+                       .init(path: "dist/assets/app.css", size: 38_220, sha256: String(repeating: "cd34", count: 16))]
+                    : []
+            )
+        }
+        publisher.seedDemo(
+            servers: [build, staging, production, spare],
+            health: [build.id: healthy, staging.id: healthy, production.id: strained],
+            configs: configs, sessions: sessions
+        )
+    }
+
     public static var scratchRoot: URL {
         root.appendingPathComponent("vibe-foreman", isDirectory: true)
     }

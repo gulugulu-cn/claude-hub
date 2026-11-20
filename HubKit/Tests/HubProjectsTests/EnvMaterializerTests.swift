@@ -182,18 +182,44 @@ final class EnvMaterializerTests: XCTestCase {
 
     /// 目录里已经有别人的东西就不接管 —— 接管意味着 reconcile 会开始删里面的文件。
     func testRefusesToAdoptNonEmptyForeignDirectory() throws {
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        try Data("别人的".utf8).write(to: root.appendingPathComponent("important.txt"))
+        let env = root.appendingPathComponent("env")
+        try FileManager.default.createDirectory(at: env, withIntermediateDirectories: true)
+        try Data("别人的".utf8).write(to: env.appendingPathComponent("important.txt"))
 
         XCTAssertTrue(EnvMaterializer.reconcile(targets: [], root: root).isFailure)
         XCTAssertTrue(FileManager.default.fileExists(
-            atPath: root.appendingPathComponent("important.txt").path))
+            atPath: env.appendingPathComponent("important.txt").path))
+    }
+
+    /// 旧版的标记在 root 上。升级后不能因为 env/ 里有东西、又没有新标记就拒绝接管自己的目录。
+    func testAdoptsLegacyLayout() throws {
+        let fm = FileManager.default
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        try Data().write(to: root.appendingPathComponent(EnvMaterializer.ownerMarker))
+        try Data("old".utf8).write(to: dir.appendingPathComponent("a-00000001.env"))
+
+        XCTAssertEqual(EnvMaterializer.reconcile(targets: [], root: root), .installed(written: 0, removed: 1))
+    }
+
+    /// `~/.vibe-foreman` 是共用父目录：发布器的 ssh/、钉钉脚本的 token 都在旁边。
+    /// 它们不该挡住物化，物化也一个都不该碰。实机上这里报过「拒绝接管」。
+    func testSharesRootWithOtherModules() throws {
+        let fm = FileManager.default
+        try fm.createDirectory(at: root.appendingPathComponent("ssh"), withIntermediateDirectories: true)
+        try Data("k".utf8).write(to: root.appendingPathComponent("ssh/id_ed25519"))
+        try Data("t".utf8).write(to: root.appendingPathComponent("dingtalk.env"))
+
+        let outcome = EnvMaterializer.reconcile(targets: [target("a-00000001.env", "x")], root: root)
+        XCTAssertEqual(outcome, .installed(written: 1, removed: 0))
+        _ = EnvMaterializer.reconcile(targets: [], root: root, enabled: false)
+        XCTAssertTrue(fm.fileExists(atPath: root.appendingPathComponent("ssh/id_ed25519").path))
+        XCTAssertTrue(fm.fileExists(atPath: root.appendingPathComponent("dingtalk.env").path))
     }
 
     func testMarkerFilesAreCreated() throws {
         _ = EnvMaterializer.reconcile(targets: [target("a-00000001.env", "x")], root: root)
         XCTAssertTrue(FileManager.default.fileExists(
-            atPath: root.appendingPathComponent(EnvMaterializer.ownerMarker).path))
+            atPath: root.appendingPathComponent("env/\(EnvMaterializer.ownerMarker)").path))
         XCTAssertTrue(FileManager.default.fileExists(
             atPath: root.appendingPathComponent(EnvMaterializer.spotlightMarker).path))
     }

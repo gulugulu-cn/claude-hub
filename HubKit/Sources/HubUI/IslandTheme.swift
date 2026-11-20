@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 import HubCore
 
@@ -28,6 +29,28 @@ public enum IslandTheme {
         case .shell: return shell
         case .idle, .unknown: return idle
         }
+    }
+
+    // MARK: - 主窗口
+
+    /// 主窗口和岛用同一套底色。原来主窗口是系统的浅色界面，岛是深色像素风，
+    /// 像两个应用拼在一起；现在主窗口整体是岛的延伸。
+    ///
+    /// 三层由深到浅：`panel`（凹下去的底板，放像素画和进度）、
+    /// `windowBackground`（页面）、`surface`（浮起来的卡片）。
+    public static let panel = Color(red: 0.055, green: 0.060, blue: 0.085)
+    public static let windowBackground = Color(red: 0.086, green: 0.094, blue: 0.125)
+    public static let surface = Color.white.opacity(0.055)
+    public static let hairline = Color.white.opacity(0.07)
+
+    /// 主窗口固定深色，不跟系统外观走，理由同岛：状态色是按暗底调的，
+    /// 琥珀和蓝放在白底上对比度不够。
+    @MainActor
+    public static func applyChrome(to window: NSWindow) {
+        window.appearance = NSAppearance(named: .darkAqua)
+        // 标题文字不要了：窗口里每一页自己有大标题，再写一遍应用名只是占地方。
+        window.titleVisibility = .hidden
+        window.backgroundColor = NSColor(windowBackground)
     }
 
     // MARK: - 可读性

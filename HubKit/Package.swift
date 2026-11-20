@@ -12,6 +12,7 @@ let package = Package(
         .library(name: "HubJump", targets: ["HubJump"]),
         .library(name: "HubIPC", targets: ["HubIPC"]),
         .library(name: "HubProjects", targets: ["HubProjects"]),
+        .library(name: "HubPublisher", targets: ["HubPublisher"]),
         .library(name: "HubUI", targets: ["HubUI"]),
         .executable(name: "hubprobe", targets: ["HubProbeCLI"]),
         .executable(name: "hubctl", targets: ["hubctl"]),
@@ -34,10 +35,14 @@ let package = Package(
         // projects.yaml、git 状态、token 用量、终端派发。
         .target(name: "HubProjects", dependencies: ["HubCore", "HubProbe"]),
 
+        // 发布器：沙盒里跑 App 自管的 CLI。信任模型和其余部分完全不同
+        // （联网、读代码、执行模型生成的命令），所以单独成库，hubctl 不依赖它。
+        .target(name: "HubPublisher", dependencies: ["HubCore", "HubProbe", "HubProjects"]),
+
         // 灵动岛与主窗口的 SwiftUI 层。
         .target(
             name: "HubUI",
-            dependencies: ["HubCore", "HubProbe", "HubJump", "HubIPC", "HubProjects"]
+            dependencies: ["HubCore", "HubProbe", "HubJump", "HubIPC", "HubProjects", "HubPublisher"]
         ),
 
         // 开发期 CLI：把探测和跳转的结果打出来，便于在没有 UI 时验证。
@@ -58,6 +63,7 @@ let package = Package(
         .testTarget(name: "HubJumpTests", dependencies: ["HubJump"]),
         .testTarget(name: "HubIPCTests", dependencies: ["HubIPC"]),
         .testTarget(name: "HubProjectsTests", dependencies: ["HubProjects"]),
-        .testTarget(name: "HubUITests", dependencies: ["HubUI"]),
+        .testTarget(name: "HubUITests", dependencies: ["HubUI", "HubPublisher"]),
+        .testTarget(name: "HubPublisherTests", dependencies: ["HubPublisher"]),
     ]
 )

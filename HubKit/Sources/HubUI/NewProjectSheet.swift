@@ -108,7 +108,7 @@ struct NewProjectSheet: View {
         }
         .padding(8)
         .frame(maxHeight: 140)
-        .background(Color.black.opacity(0.05), in: .rect(cornerRadius: 6))
+        .background(Color.primary.opacity(0.07), in: .rect(cornerRadius: 6))
     }
 
     private var buttons: some View {

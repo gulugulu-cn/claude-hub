@@ -10,11 +10,16 @@ import Foundation
 ///
 /// ```
 /// ~/.vibe-foreman/                    drwx------
-/// ├── .vf-owned                       (没有它就不敢删这里的任何东西)
 /// ├── .metadata_never_index           (尽力挡一下 Spotlight)
-/// └── env/by-project/
-///     └── hj-admin-9f3a1c8d.env       -rw-------
+/// ├── ssh/ runtime/ p/ …              (发布器等别的模块的，这里一个都不碰)
+/// └── env/
+///     ├── .vf-owned                   (没有它就不敢删 env/ 里的任何东西)
+///     └── by-project/
+///         └── hj-admin-9f3a1c8d.env   -rw-------
 /// ```
+///
+/// `~/.vibe-foreman` 是几个模块共用的父目录，认领只认到 `env/` 这一层 ——
+/// reconcile 也只删 `env/by-project/` 里自己生成的那个形状的文件。
 ///
 /// 放在家目录下而不是 `~/Library/Application Support/`，唯一理由是**这个路径要被复制粘贴**。
 ///
@@ -56,7 +61,12 @@ public enum EnvMaterializer {
     static let spotlightMarker = ".metadata_never_index"
 
     public static func byProjectDirectory(root: URL) -> URL {
-        root.appendingPathComponent("env/by-project", isDirectory: true)
+        ownedDirectory(root: root).appendingPathComponent("by-project", isDirectory: true)
+    }
+
+    /// 认领到这一层为止。`root` 本身是共用的，里面别的子目录不归这里管。
+    static func ownedDirectory(root: URL) -> URL {
+        root.appendingPathComponent("env", isDirectory: true)
     }
 
     // MARK: - 主入口
@@ -160,17 +170,21 @@ public enum EnvMaterializer {
     /// 目录不可进入的话，那一瞬间对别的用户也没有意义。
     private static func claimRoot(_ root: URL) throws {
         let fm = FileManager.default
-        let marker = root.appendingPathComponent(ownerMarker)
+        let owned = ownedDirectory(root: root)
+        let marker = owned.appendingPathComponent(ownerMarker)
 
-        if fm.fileExists(atPath: root.path), !fm.fileExists(atPath: marker.path) {
-            let contents = (try? fm.contentsOfDirectory(atPath: root.path)) ?? []
+        // 旧版把标记放在 root 上、认领整个 root；那样建出来的 env/ 也是我们的。
+        let legacyMarker = root.appendingPathComponent(ownerMarker)
+        if fm.fileExists(atPath: owned.path), !fm.fileExists(atPath: marker.path),
+           !fm.fileExists(atPath: legacyMarker.path) {
+            let contents = (try? fm.contentsOfDirectory(atPath: owned.path)) ?? []
             if !contents.isEmpty {
                 // 这个目录里有东西但不是我们建的。接管它就意味着 reconcile 会去删里面的文件。
-                throw Error.notOurs(root.path)
+                throw Error.notOurs(owned.path)
             }
         }
 
-        for dir in [root, root.appendingPathComponent("env", isDirectory: true), byProjectDirectory(root: root)] {
+        for dir in [root, ownedDirectory(root: root), byProjectDirectory(root: root)] {
             try fm.createDirectory(at: dir, withIntermediateDirectories: true,
                                    attributes: [.posixPermissions: 0o700])
             // createDirectory 对**已存在**的目录不会去改属性，所以要再设一遍。

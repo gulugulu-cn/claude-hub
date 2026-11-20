@@ -19,6 +19,8 @@ public enum SensitivePaths {
         // 两个库的密文本体（对应 SharedSecretStore / CredentialStore 的 defaultURL）
         "Library/Application Support/claude-hub/shared-secrets.dat",
         "Library/Application Support/claude-hub/credentials.dat",
+        // 发布器的 API Key（对应 PublisherStore.defaultURL）
+        "Library/Application Support/claude-hub/publisher.dat",
     ]
 
     /// 这段文本里有没有指向密钥文件的路径。
