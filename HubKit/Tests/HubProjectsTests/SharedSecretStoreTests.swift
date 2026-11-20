@@ -32,6 +32,36 @@ final class SharedSecretStoreTests: XCTestCase {
         try? String(contentsOfFile: store.envFilePath(for: project), encoding: .utf8)
     }
 
+    // MARK: - 后台等钥匙串
+
+    /// 授权框没人点时：Hub 照常起来，库处于 pending，**磁盘上的物化文件一个都不能动**；
+    /// 点了之后自动加载并对账。实机上同步读钥匙串连着四次把整个 Hub 卡死在启动阶段。
+    func testPendingKeychainBlocksNothingAndTouchesNoFiles() async throws {
+        let first = makeStore()
+        first.refresh(projects: [hjAdmin])
+        let g = first.addGroup(name: "飞书")
+        first.addEntry(to: g.id, key: "FEISHU_APP_ID", value: "cli_abc")
+        first.setBinding(groupID: g.id, project: hjAdmin, bound: true)
+        XCTAssertNotNil(envText(hjAdmin, first))
+
+        let gate = DispatchSemaphore(value: 0)
+        let key = self.key
+        let slow = VaultKeySource(load: { gate.wait(); return key }, create: { key })
+        let store = SharedSecretStore(url: vaultURL, root: root, keys: slow, loadInBackground: true)
+
+        XCTAssertEqual(store.state, .pending, "构造必须立刻返回，不等钥匙串")
+        store.refresh(projects: [hjAdmin])
+        XCTAssertNotNil(envText(hjAdmin, store), "等待期间 groups 是空的，但不能据此删掉物化文件")
+
+        gate.signal()
+        for _ in 0..<100 where store.state == .pending {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertEqual(store.state, .loaded)
+        XCTAssertEqual(store.groups.count, 1)
+        XCTAssertTrue(envText(hjAdmin, store)?.contains("cli_abc") == true)
+    }
+
     // MARK: - 端到端
 
     func testBoundGroupIsMaterializedAndUnboundIsNot() throws {

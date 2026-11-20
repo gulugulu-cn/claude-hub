@@ -111,6 +111,13 @@ struct VaultStateBanner: View {
                 title: "打不开，已停止一切写入",
                 detail: reason + "\n数据还在，没有被改动。"
             )
+        case .pending:
+            banner(
+                symbol: "key.horizontal",
+                color: IslandTheme.busy,
+                title: "等待钥匙串授权",
+                detail: "系统弹出了钥匙串授权框，点「允许」后这里会自动加载。等待期间不会改动任何数据。"
+            )
         case .broken(let path):
             banner(
                 symbol: "exclamationmark.triangle.fill",

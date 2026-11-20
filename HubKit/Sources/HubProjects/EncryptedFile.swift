@@ -13,11 +13,14 @@ public enum VaultLoadState: Equatable, Sendable {
     case locked(String)
     /// 文件真的坏了，已经改名保住。原位置可以重建。
     case broken(rescuedPath: String)
+    /// 文件在，正在等钥匙串交出主密钥（系统授权框可能正等着人点）。
+    /// 和 `locked` 一样禁止一切写入 —— 这时 `groups` 是空的，但那是「还没读到」不是「没有」。
+    case pending
 
     public var canWrite: Bool {
         switch self {
         case .empty, .loaded: return true
-        case .locked, .broken: return false
+        case .locked, .broken, .pending: return false
         }
     }
 }
@@ -84,18 +87,7 @@ public final class EncryptedFile<Payload: Codable & Sendable> {
     // MARK: - 读
 
     public func load() -> Payload? {
-        guard let url else { state = .loaded; return nil }
-        guard let raw = try? Data(contentsOf: url) else { state = .empty; return nil }
-
-        let parsed: VaultCrypto.Parsed
-        do {
-            parsed = try VaultCrypto.parse(raw)
-        } catch {
-            // 连文件头都不成形。这不是钥匙的问题。
-            state = rescue(url, reason: "\(error)")
-            return nil
-        }
-
+        guard let parsed = readSealed() else { return nil }
         let key: SymmetricKey
         do {
             key = try keys.load()
@@ -103,7 +95,49 @@ public final class EncryptedFile<Payload: Codable & Sendable> {
             state = .locked("钥匙串里取不到主密钥（\(error)）。换过机器或重装过系统的话，用恢复码恢复。")
             return nil
         }
+        return open(parsed, using: key)
+    }
 
+    /// 同 `load()`，但**在后台线程等钥匙串**，不卡调用方。
+    ///
+    /// 自签名证书没有开发者团队 ID，钥匙串只能按二进制哈希认 app —— 每次重新编译
+    /// 都会重新弹授权框。同步读的话，这个框没人点，整个 Hub 就起不来
+    /// （灵动岛、通知、规范检查全停，看上去和「没开」一样）。实机连着发生了四次。
+    ///
+    /// **授权框本身不能去掉**，理由见 `VaultKeychain` 的注释：它是区分「Hub 在读」和
+    /// 「同一个 uid 的脚本在读」的唯一防线。这里只是让等它的过程不阻塞别的东西。
+    /// 等待期间 `state == .pending`，禁止一切写入。
+    public func loadInBackground() async -> Payload? {
+        guard let parsed = readSealed() else { return nil }
+        state = .pending
+        let keys = self.keys
+        let result = await Task.detached(priority: .userInitiated) {
+            Result { try keys.load() }
+        }.value
+        switch result {
+        case .failure(let error):
+            state = .locked("钥匙串里取不到主密钥（\(error)）。换过机器或重装过系统的话，用恢复码恢复。")
+            return nil
+        case .success(let key):
+            return open(parsed, using: key)
+        }
+    }
+
+    /// 读文件并解析外壳。不碰钥匙串。nil 时 `state` 已经设好。
+    private func readSealed() -> VaultCrypto.Parsed? {
+        guard let url else { state = .loaded; return nil }
+        guard let raw = try? Data(contentsOf: url) else { state = .empty; return nil }
+        do {
+            return try VaultCrypto.parse(raw)
+        } catch {
+            // 连文件头都不成形。这不是钥匙的问题。
+            state = rescue(url, reason: "\(error)")
+            return nil
+        }
+    }
+
+    private func open(_ parsed: VaultCrypto.Parsed, using key: SymmetricKey) -> Payload? {
+        guard let url else { state = .loaded; return nil }
         do {
             let plain = try VaultCrypto.open(parsed, using: key, context: context)
             guard let payload = try? JSONDecoder().decode(Payload.self, from: plain) else {

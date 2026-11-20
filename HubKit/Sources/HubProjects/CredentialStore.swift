@@ -43,11 +43,25 @@ public final class CredentialStore {
     public init(
         url: URL? = CredentialStore.defaultURL,
         keys: VaultKeySource = .keychain,
-        gate: BiometricGate = .deviceOwner
+        gate: BiometricGate = .deviceOwner,
+        loadInBackground: Bool = false
     ) {
         self.file = EncryptedFile<Payload>(url: url, context: "creds.v1", keys: keys)
         self.gate = gate
-        if let payload = file.load() {
+        // 同 `SharedSecretStore`：app 启动走后台，等钥匙串时不卡住 Hub；测试走同步。
+        guard loadInBackground else {
+            apply(file.load())
+            return
+        }
+        state = .pending
+        Task { [weak self] in
+            guard let self else { return }
+            self.apply(await self.file.loadInBackground())
+        }
+    }
+
+    private func apply(_ payload: Payload?) {
+        if let payload {
             credentials = payload.records.map(\.credential)
             secrets = Dictionary(payload.records.map { ($0.credential.id, $0.password) },
                                  uniquingKeysWith: { first, _ in first })

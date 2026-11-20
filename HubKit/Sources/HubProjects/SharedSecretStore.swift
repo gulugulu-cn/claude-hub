@@ -66,19 +66,37 @@ public final class SharedSecretStore {
     public init(
         url: URL? = SharedSecretStore.defaultURL,
         root: URL = EnvMaterializer.defaultRoot,
-        keys: VaultKeySource = .keychain
+        keys: VaultKeySource = .keychain,
+        loadInBackground: Bool = false
     ) {
         self.file = EncryptedFile<Payload>(url: url, context: "shared.v1", keys: keys)
         self.root = root
-        if let payload = file.load() {
+        // app 启动走后台：等钥匙串授权时不卡住整个 Hub。见 `EncryptedFile.loadInBackground`。
+        // 测试走同步，构造完就能断言。
+        guard loadInBackground else {
+            apply(file.load())
+            return
+        }
+        state = .pending
+        Task { [weak self] in
+            guard let self else { return }
+            self.apply(await self.file.loadInBackground())
+            // 等待期间 `refresh(projects:)` 被 canWrite 挡掉了，这里补一次对账。
+            self.reconcile()
+        }
+    }
+
+    private func apply(_ payload: Payload?) {
+        if let payload {
             groups = payload.data.groups
             // 绕开 didSet：加载不是「用户改了开关」，不该触发回写和重新物化。
             _materializeEnabled = payload.materializeEnabled
             _leakGuardEnabled = payload.leakGuardEnabled ?? true
         }
         state = file.state
-        // 启动时对一次 guard.json：用户可能手改过它，也可能上次没写成。
+        // 对一次 guard.json：用户可能手改过它，也可能上次没写成。
         // hubctl 读的是那个文件，两边不一致的话界面上的开关就是假的。
+        // 等钥匙串期间不调这里（后台加载完才 apply），所以不会拿默认值去盖用户的设置。
         writeGuardConfig()
     }
 

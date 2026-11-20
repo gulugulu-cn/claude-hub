@@ -27,17 +27,15 @@ import Security
 ///
 /// ## 弹窗的真实频率取决于签名
 ///
-/// ACL 里存的是 designated requirement，不是二进制哈希 —— 前提是**有证书**：
+/// 早先这里写着「自签名证书的 ACL 记的是 bundle id + 证书指纹，重新编译不弹」——
+/// **实测不成立**（2026-11-19 联调时一晚上连弹四次）。macOS 的钥匙串项还有一层
+/// partition list：有 Apple 开发者团队 ID 的签名记 `teamid:`，跨编译稳定；
+/// 自签名证书没有团队 ID，只能记 `cdhash:`，于是**每次重新编译都要重新授权**，
+/// 和 ad-hoc 一样。TCC 授权确实跨编译稳定，但钥匙串不是同一套规则。
 ///
-/// | 签名方式 | ACL 记的是 | 重新编译之后 |
-/// |---|---|---|
-/// | `Claude Hub Dev` 自签名证书 | bundle id + 证书指纹，**不含 cdhash** | 不失效，不弹 |
-/// | ad-hoc（`codesign --sign -`） | 含 **cdhash** | 每次失效，每次弹 |
-///
-/// `scripts/build-swift-app.sh` 的注释里早就写了自签名证书让「TCC 授权在每次重新编译后
-/// 仍然有效」—— TCC 和 Keychain ACL 用的是同一套匹配逻辑。这个仓库一直在依赖这个机制，
-/// 只是以前没意识到它同样管钥匙串。所以 `isAdHocSigned()` 要在界面上如实说出来，
-/// 不静默降级成「每次都弹一下」让用户以为是 bug。
+/// 应对不是放宽 ACL（理由见上一节），而是**不让等授权阻塞启动**：
+/// 读主密钥走 `EncryptedFile.loadInBackground`，Hub 照常起来，
+/// 只有密钥相关的两页显示「等待钥匙串授权」。
 public enum VaultKeychain {
 
     public static let service = "dev.hengjun.claude-hub"
