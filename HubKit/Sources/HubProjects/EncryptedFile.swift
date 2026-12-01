@@ -221,7 +221,7 @@ public final class EncryptedFile<Payload: Codable & Sendable> {
         try? FileManager.default.moveItem(at: url, to: rescued)
         // 只记文件名和原因，绝不记内容。
         HubLog.app.warning(
-            "密钥库文件打不开（\(reason, privacy: .public)），已改名保住：\(rescued.lastPathComponent, privacy: .public)"
+            "密钥库文件打不开（\(reason)），已改名保住：\(rescued.lastPathComponent)"
         )
         return .broken(rescuedPath: rescued.path)
     }

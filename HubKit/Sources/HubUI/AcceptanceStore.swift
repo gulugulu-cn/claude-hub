@@ -633,7 +633,7 @@ public final class AcceptanceStore {
             .appendingPathExtension("broken-\(Int(Date().timeIntervalSince1970))")
         try? FileManager.default.moveItem(at: url, to: rescued)
         HubLog.app.error("""
-        验收清单解不出来，已保留为 \(rescued.lastPathComponent, privacy: .public)
+        验收清单解不出来，已保留为 \(rescued.lastPathComponent)
         """)
     }
 
@@ -661,7 +661,7 @@ public final class AcceptanceStore {
                     .appendingPathExtension("broken-\(Int(Date().timeIntervalSince1970))")
                 try? FileManager.default.moveItem(at: file, to: rescued)
                 HubLog.app.error("""
-                启动时有清单解不出来，已保留为 \(rescued.lastPathComponent, privacy: .public)
+                启动时有清单解不出来，已保留为 \(rescued.lastPathComponent)
                 """)
                 continue
             }
@@ -687,8 +687,8 @@ public final class AcceptanceStore {
         persist(ledger)
         let path = ledger.projectPath
         let count = ledger.items.count
-        HubLog.app.notice("""
-        验收清单存量迁移：\(path, privacy: .public) 归档 \(count, privacy: .public) 条
+        HubLog.app.info("""
+        验收清单存量迁移：\(path) 归档 \(count) 条
         """)
     }
 }

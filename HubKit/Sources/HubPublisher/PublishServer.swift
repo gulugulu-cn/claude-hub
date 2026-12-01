@@ -38,6 +38,32 @@ public struct HostKeyPin: Codable, Equatable, Sendable {
 }
 
 public struct PublishServer: Codable, Identifiable, Equatable, Sendable {
+    /// 地址栏里填的是不是直接的 IP（不用再解析）。
+    public var hostIsIPAddress: Bool {
+        var v4 = in_addr(), v6 = in6_addr()
+        return inet_pton(AF_INET, host, &v4) == 1 || inet_pton(AF_INET6, host, &v6) == 1
+    }
+
+    /// 地址栏填的是域名时，解析出来的 IP。阻塞，放后台调。填的就是 IP 或解析失败返回空。
+    public static func resolve(_ host: String) -> [String] {
+        var hints = addrinfo()
+        hints.ai_socktype = SOCK_STREAM
+        var result: UnsafeMutablePointer<addrinfo>?
+        guard getaddrinfo(host, nil, &hints, &result) == 0, let first = result else { return [] }
+        defer { freeaddrinfo(first) }
+        var addresses: [String] = []
+        var cursor: UnsafeMutablePointer<addrinfo>? = first
+        while let info = cursor {
+            var buffer = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+            if getnameinfo(info.pointee.ai_addr, info.pointee.ai_addrlen, &buffer, socklen_t(buffer.count), nil, 0, NI_NUMERICHOST) == 0 {
+                let address = String(cString: buffer)
+                if !addresses.contains(address) { addresses.append(address) }
+            }
+            cursor = info.pointee.ai_next
+        }
+        return addresses
+    }
+
     public var id: UUID
     public var name: String
     public var host: String
@@ -46,6 +72,8 @@ public struct PublishServer: Codable, Identifiable, Equatable, Sendable {
     public var role: ServerRole
     public var identityID: UUID?
     public var hostKey: HostKeyPin?
+    /// 从 server-maintenance 导入的：那边的别名。上线后往 `memory/{alias}.md` 回写历史要用。
+    public var maintenanceAlias: String?
 
     public init(
         id: UUID = UUID(),
@@ -144,6 +172,10 @@ public struct ProjectPublishConfig: Codable, Equatable, Sendable {
     public var notes: String
     /// 上次选的发布来源（主目录或某个 worktree）。可选字段：旧文件里没有它。
     public var sourcePath: String?
+    /// 勾选的部署手册（skill 名字）。每次发布时快照原文进计划，见 `SkillCatalog`。
+    public var skills: [String] = []
+    /// 发布标签的格式，`{n}` 是每次 +1 的那一段，如 `hj_v2.{n}.0`。空 = 不打标签。见 `ReleaseTagger`。
+    public var tagFormat: String = ""
 
     public init(
         engine: AgentEngine = .claude,
@@ -161,6 +193,25 @@ public struct ProjectPublishConfig: Codable, Equatable, Sendable {
         self.remotePath = remotePath
         self.healthCheckURL = healthCheckURL
         self.notes = notes
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case engine, buildMode, buildServerID, targetServerID, remotePath, healthCheckURL, notes, sourcePath, skills, tagFormat
+    }
+
+    /// 旧文件没有 `skills`。缺字段不能算解析失败：整个加密库会被当成坏文件改名。
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        engine = try container.decode(AgentEngine.self, forKey: .engine)
+        buildMode = try container.decode(BuildMode.self, forKey: .buildMode)
+        buildServerID = try container.decodeIfPresent(UUID.self, forKey: .buildServerID)
+        targetServerID = try container.decodeIfPresent(UUID.self, forKey: .targetServerID)
+        remotePath = try container.decode(String.self, forKey: .remotePath)
+        healthCheckURL = try container.decode(String.self, forKey: .healthCheckURL)
+        notes = try container.decode(String.self, forKey: .notes)
+        sourcePath = try container.decodeIfPresent(String.self, forKey: .sourcePath)
+        skills = try container.decodeIfPresent([String].self, forKey: .skills) ?? []
+        tagFormat = try container.decodeIfPresent(String.self, forKey: .tagFormat) ?? ""
     }
 }
 

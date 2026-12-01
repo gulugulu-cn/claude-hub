@@ -1,4 +1,5 @@
 import Foundation
+import HubCore
 
 /// 极薄的外部命令封装。只用于确实没有 API 替代的场景：`tmux` 和 `osascript`。
 ///
@@ -133,10 +134,10 @@ public enum Shell {
             // 早退路径同样要关 —— 这里原先直接 return，两个 Pipe 就那么挂着，
             // 而这条路径恰恰只在 fd 已经不够用的时候才会走到。
             closePipes()
-            return Result(
+            return logFailure(executable, arguments, Result(
                 status: -1, stdout: "", stderr: "\(error)",
                 launched: false, timedOut: false
-            )
+            ))
         }
 
         // 必须在 waitUntilExit 之前把管道读干：管道缓冲区约 64KB，
@@ -176,13 +177,59 @@ public enum Shell {
         group.wait()
         closePipes()
 
-        return Result(
+        return logFailure(executable, arguments, Result(
             status: process.terminationStatus,
             stdout: String(decoding: outData, as: UTF8.self),
             stderr: String(decoding: errData, as: UTF8.self),
             launched: true,
             timedOut: timedOut
-        )
+        ))
+    }
+
+    // MARK: - 失败落日志
+
+    /// 同一条失败多久内只记一次。
+    ///
+    /// **只记失败，而且要去重。** 成功的命令不记，否则日志全是噪音；
+    /// 但失败里也有大量是「探测本来就会得到否定答案」—— `tmux has-session`
+    /// 在 hub 没开时每轮都返回 1、git 探测遇到非仓库目录也返回非 0。
+    /// 这些按轮询频率记下来一天就是几万行，真正的问题反而淹没了。
+    /// 按「可执行文件 + 参数 + 退出码」去重，十分钟内同一条只留第一次。
+    static let failureDedupWindow: TimeInterval = 600
+    nonisolated(unsafe) private static var lastLogged: [String: Date] = [:]
+    private static let lastLoggedLock = NSLock()
+
+    private static func logFailure(_ executable: String, _ arguments: [String], _ result: Result) -> Result {
+        guard !result.answered || !result.succeeded else { return result }
+
+        let key = "\(executable)\u{1}\(arguments.joined(separator: "\u{1}"))\u{1}\(result.status)"
+        let now = Date()
+        let fresh: Bool = lastLoggedLock.withLock {
+            if let last = lastLogged[key], now.timeIntervalSince(last) < failureDedupWindow { return false }
+            // 长期运行时字典不能无限长：攒多了把过期的顺手清掉。
+            if lastLogged.count > 500 {
+                lastLogged = lastLogged.filter { now.timeIntervalSince($0.value) < failureDedupWindow }
+            }
+            lastLogged[key] = now
+            return true
+        }
+        guard fresh else { return result }
+
+        // 参数截断：osascript 的脚本正文动辄几 KB，整段进日志没有排障价值。
+        var args = arguments.joined(separator: " ")
+        if args.count > 300 { args = String(args.prefix(300)) + "…" }
+        var stderr = result.stderr.trimmed()
+        if stderr.count > 500 { stderr = String(stderr.prefix(500)) + "…" }
+
+        let what: String
+        if !result.launched { what = "没跑起来" }
+        else if result.timedOut { what = "超时被终止" }
+        else { what = "退出码 \(result.status)" }
+        HubLog.shell.warning("""
+        \(executable) \(what)
+        参数：\(args)\(stderr.isEmpty ? "" : "\nstderr：\(stderr)")
+        """)
+        return result
     }
 
     /// 执行 AppleScript。

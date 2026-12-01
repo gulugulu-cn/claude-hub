@@ -19,3 +19,6 @@ dist/
 
 # Python 字节码
 __pycache__/
+
+# 钉钉等第三方凭证
+*.env

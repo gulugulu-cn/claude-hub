@@ -195,6 +195,13 @@ final class PublishServerValidationTests: XCTestCase {
         XCTAssertNil(SSHKeyInspector.parseFingerprint("The agent has no identities."))
     }
 
+    func testHostIsIPAddressAndResolve() {
+        XCTAssertTrue(PublishServer(host: "203.0.113.10").hostIsIPAddress)
+        XCTAssertTrue(PublishServer(host: "::1").hostIsIPAddress)
+        XCTAssertFalse(PublishServer(host: "example.com").hostIsIPAddress)
+        XCTAssertEqual(PublishServer.resolve("127.0.0.1"), ["127.0.0.1"])
+    }
+
     func testHealthParsesLinuxProbe() {
         let health = ServerHealth.parse("""
         os=Linux 5.15.0-91-generic x86_64
@@ -204,13 +211,35 @@ final class PublishServerValidationTests: XCTestCase {
         disk=93% 2400000
         docker=6
         uptime=864000
+        ip=10.0.20.5
         """)
         XCTAssertEqual(health.system, "Linux 5.15.0-91-generic x86_64")
         XCTAssertEqual(health.loadFraction ?? 0, 0.95, accuracy: 0.001)
         XCTAssertEqual(health.memoryFraction ?? 0, 0.918, accuracy: 0.001)
         XCTAssertEqual(health.diskUsedPercent, 93)
         XCTAssertEqual(health.containers, 6)
+        XCTAssertEqual(health.primaryAddress, "10.0.20.5")
         XCTAssertTrue(health.needsAttention)
+    }
+
+    /// 容器按 compose 目录归成项目；`deploy/docker-compose` 这种目录名换成上面的项目名。
+    func testHealthGroupsContainersIntoProjects() {
+        let health = ServerHealth.parse("""
+        docker=4
+        ctr=/gva-server|docker-compose|/data/code/erp-admin/deploy/docker-compose|/var/lib/docker/containers/a/a-json.log|583154282|erp-admin-server:hj_v2.23.0
+        ctr=/gva-web|docker-compose|/data/code/erp-admin/deploy/docker-compose|/var/lib/docker/containers/b/b-json.log|175561452|erp-admin-web:hj_v2.23.0
+        ctr=/feed|feed-app|/data/code/feed-app|/var/lib/docker/containers/c/c-json.log||feed-app-feed-app
+        ctr=/loose||||12|busybox
+        ctr=/broken|x
+        """)
+        XCTAssertEqual(health.containerList.count, 4, "字段不够的行丢掉")
+        XCTAssertNil(health.containerList.first { $0.name == "feed" }?.logBytes, "读不到大小是 nil，不是 0")
+        let projects = health.projects
+        XCTAssertEqual(projects.map(\.name), ["erp-admin", "loose", "feed-app"], "日志大的排前面")
+        XCTAssertEqual(projects[0].directory, "/data/code/erp-admin/deploy/docker-compose")
+        XCTAssertEqual(projects[0].containers.map(\.name), ["gva-server", "gva-web"])
+        XCTAssertEqual(projects[0].logBytes, 583154282 + 175561452)
+        XCTAssertEqual(projects[0].containers[0].image, "erp-admin-server:hj_v2.23.0")
     }
 
     /// 没有 docker、不是 Linux 的机器，取不到的项留空，其余照常。
@@ -218,8 +247,42 @@ final class PublishServerValidationTests: XCTestCase {
         let health = ServerHealth.parse("os=Darwin 25.2.0 arm64\nload=1.83\ncpus=10\nmem=\ndisk=14% 78000000\ndocker=\nuptime=\n")
         XCTAssertNil(health.memoryFraction)
         XCTAssertNil(health.containers)
+        XCTAssertNil(health.primaryAddress, "没有这一行就是不知道，不能是空字符串")
         XCTAssertEqual(health.diskUsedPercent, 14)
         XCTAssertFalse(health.needsAttention)
+    }
+
+    /// 体检命令本身在 sh 里跑：docker 没权限时容器数要留空，不能是 0。
+    func testProbeLeavesContainersEmptyWhenDockerIsDenied() throws {
+        let bin = FileManager.default.temporaryDirectory.appendingPathComponent("probe-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: bin) }
+        func stub(_ name: String, _ body: String) throws {
+            let path = bin.appendingPathComponent(name).path
+            try "#!/bin/sh\n\(body)\n".write(toFile: path, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: path)
+        }
+        func probe() throws -> ServerHealth {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/bin/sh")
+            process.arguments = ["-c", ServerHealth.probeCommand]
+            process.environment = ["PATH": bin.path + ":/usr/bin:/bin"]
+            let pipe = Pipe()
+            process.standardOutput = pipe
+            try process.run()
+            process.waitUntilExit()
+            return ServerHealth.parse(String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self))
+        }
+
+        try stub("docker", "echo 'permission denied' >&2; exit 1")
+        try stub("sudo", "exit 1")
+        XCTAssertNil(try probe().containers, "两条路都被拒，不知道有几个")
+
+        try stub("sudo", "shift; printf 'aaa\\nbbb\\nccc\\n'")
+        XCTAssertEqual(try probe().containers, 3, "本人被拒时走免密 sudo")
+
+        try stub("docker", "exit 0")
+        XCTAssertEqual(try probe().containers, 0, "真没有容器才是 0")
     }
 
     func testNormalizeRepairsCopiedKeys() {

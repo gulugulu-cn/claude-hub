@@ -12,8 +12,8 @@ import Foundation
 /// 改了 `EnvMaterializer.defaultRoot` 或者哪个 `.dat` 的名字，那条测试会红。
 public enum SensitivePaths {
 
-    /// 相对家目录的前缀。
-    static let prefixes = [
+    /// 相对家目录的前缀。public 是给 `HubUITests` 拿去和诊断包的排除清单对账。
+    public static let prefixes = [
         // 共用密钥物化出来的 .env（对应 EnvMaterializer.defaultRoot）
         ".vibe-foreman/env/",
         // 两个库的密文本体（对应 SharedSecretStore / CredentialStore 的 defaultURL）

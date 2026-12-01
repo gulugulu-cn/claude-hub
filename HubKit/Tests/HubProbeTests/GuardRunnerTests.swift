@@ -39,7 +39,14 @@ final class GuardRunnerTests: XCTestCase {
         try FileManager.default.createDirectory(at: claude, withIntermediateDirectories: true)
         try #"{"protocol":1,"report":"x","events":"runtime/guard/events.jsonl"}"#
             .write(to: claude.appendingPathComponent("guard.json"), atomically: true, encoding: .utf8)
+        // 只有 guard.json 不算接入。
+        XCTAssertNil(try GuardManifest.load(projectPath: dir.path))
+        XCTAssertTrue(GuardManifest.hasLegacyOnly(projectPath: dir.path))
+        // 有了 .hubagents/structure.yaml 才算；guard.json 这时用来指定检查命令。
+        try FileManager.default.createDirectory(at: dir.appendingPathComponent(".hubagents"), withIntermediateDirectories: true)
+        try "version: 1\n".write(to: dir.appendingPathComponent(".hubagents/structure.yaml"), atomically: true, encoding: .utf8)
         XCTAssertEqual(try GuardManifest.load(projectPath: dir.path)?.events, "runtime/guard/events.jsonl")
+        XCTAssertFalse(GuardManifest.hasLegacyOnly(projectPath: dir.path))
     }
 
     // MARK: 事件流

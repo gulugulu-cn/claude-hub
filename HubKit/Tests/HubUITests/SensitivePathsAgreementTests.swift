@@ -35,6 +35,19 @@ final class SensitivePathsAgreementTests: XCTestCase {
         }
     }
 
+    /// 诊断包的排除清单是从 `SensitivePaths` 抄的，同样会漂。
+    /// 那边加了一个密钥位置、这边没跟上，这个位置的文件就可能被打进发给别人的 zip。
+    func testDiagnosticBundleExcludesEverySensitivePath() {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        for prefix in SensitivePaths.prefixes {
+            let path = home + "/" + prefix + (prefix.hasSuffix("/") ? "x.env" : "")
+            XCTAssertTrue(
+                DiagnosticBundle.isExcluded(path),
+                "诊断包排除清单没跟上 SensitivePaths：\(prefix)"
+            )
+        }
+    }
+
     /// 反过来也要成立：判宽了会让普通文件开始弹审批。
     func testOrdinaryHubFilesAreNotCovered() {
         for url in [

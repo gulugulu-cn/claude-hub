@@ -4,8 +4,8 @@ import Foundation
 ///
 /// 写在沙盒外面，沙盒里的 AI 改不到。App 关了、会话清理了，记录还在 ——
 /// 「上次发布时它到底跑了什么」必须事后能查。
-final class PublishRecord {
-    static var defaultDirectory: String {
+public final class PublishRecord {
+    public static var defaultDirectory: String {
         NSHomeDirectory() + "/Library/Application Support/claude-hub/publisher/runs"
     }
 
@@ -56,6 +56,39 @@ final class PublishRecord {
         write(data, to: "plan.json")
     }
 
+    /// 合并 PR 之后真正发的提交不是开始时那个：不改的话「线上版本」会指向合并前的旧提交。
+    func write(commit: String) {
+        summary["commit"] = commit
+        writeSummary()
+    }
+
+    func write(tag: String) {
+        summary["tag"] = tag
+        writeSummary()
+    }
+
+    func write(skills: [SkillCatalog.Snapshot]) {
+        guard !skills.isEmpty else { return }
+        summary["skills"] = skills.map { ["name": $0.name, "path": $0.path, "sha256": $0.sha256] }
+        writeSummary()
+    }
+
+    /// `stage` 是上线的结论（deployed / notDeployed / rolledBack / rollbackFailed / touchedNoRollback），
+    /// 覆盖掉打包时写的 succeeded：只看 stage 就要能知道线上现在是什么状态。
+    func write(deploy steps: [PublishSession.DeployStepRecord], server: String, result: String, stage: String) {
+        summary["stage"] = stage
+        summary["deploy"] = [
+            "server": server,
+            "result": result,
+            "finishedAt": stamp.string(from: Date()),
+            "steps": steps.map {
+                ["title": $0.title, "command": $0.command, "exit": Int($0.status),
+                 "seconds": ($0.seconds * 10).rounded() / 10, "rollback": $0.rollback] as [String: Any]
+            },
+        ] as [String: Any]
+        writeSummary()
+    }
+
     func finish(stage: PublishSession.Stage, artifacts: [PublishArtifact], costUSD: Double) {
         switch stage {
         case .succeeded: summary["stage"] = "succeeded"
@@ -82,5 +115,73 @@ final class PublishRecord {
         let path = directory + "/" + name
         try? data.write(to: URL(fileURLWithPath: path), options: .atomic)
         try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: path)
+    }
+}
+
+/// 最近一次发布的结论，从磁盘上的 `record.json` 读。App 重启后车间靠它显示「上次打包 / 上线」。
+public struct PublishRunSummary: Equatable, Sendable {
+    public var project: String
+    public var commit: String
+    /// 这次打的标签。旧记录没有。
+    public var tag: String?
+    public var startedAt: Date?
+    /// running / succeeded / failed / cancelled，上线之后换成上线的结论：
+    /// deployed / notDeployed / rolledBack / rollbackFailed / touchedNoRollback
+    public var stage: String
+    public var deployServer: String?
+    public var deployResult: String?
+    public var deployedAt: Date?
+
+    static let builtStages: Set<String> = [
+        "succeeded", "deployed", "notDeployed", "rolledBack", "rollbackFailed", "touchedNoRollback",
+    ]
+
+    public var built: Bool { Self.builtStages.contains(stage) }
+    /// 旧记录没有上线结论的 stage，只能看 result 的前缀。
+    public var deployed: Bool { stage == "deployed" || deployResult?.hasPrefix("成功") == true }
+
+    /// 每个项目最近的一次。键是记录里的项目名。
+    public static func latestByProject(directory: String = PublishRecord.defaultDirectory) -> [String: PublishRunSummary] {
+        newestByProject(all(directory: directory))
+    }
+
+    /// 每个项目最近一次**上线成功**的记录：线上现在跑的就是它。
+    /// 之后失败、回滚、没上线的都不算 —— 那些没改变线上。
+    public static func lastDeployedByProject(directory: String = PublishRecord.defaultDirectory) -> [String: PublishRunSummary] {
+        newestByProject(all(directory: directory).filter { $0.stage == "deployed" })
+    }
+
+    private static func newestByProject(_ summaries: [PublishRunSummary]) -> [String: PublishRunSummary] {
+        var result: [String: PublishRunSummary] = [:]
+        for summary in summaries {
+            if let existing = result[summary.project],
+               (existing.startedAt ?? .distantPast) >= (summary.startedAt ?? .distantPast) { continue }
+            result[summary.project] = summary
+        }
+        return result
+    }
+
+    private static func all(directory: String) -> [PublishRunSummary] {
+        let manager = FileManager.default
+        let stamp = ISO8601DateFormatter()
+        var result: [PublishRunSummary] = []
+        for name in (try? manager.contentsOfDirectory(atPath: directory)) ?? [] {
+            guard let data = manager.contents(atPath: directory + "/" + name + "/record.json"),
+                  let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let project = object["project"] as? String else { continue }
+            let deploy = object["deploy"] as? [String: Any]
+            let summary = PublishRunSummary(
+                project: project,
+                commit: object["commit"] as? String ?? "",
+                tag: object["tag"] as? String,
+                startedAt: (object["startedAt"] as? String).flatMap(stamp.date(from:)),
+                stage: object["stage"] as? String ?? "",
+                deployServer: deploy?["server"] as? String,
+                deployResult: deploy?["result"] as? String,
+                deployedAt: (deploy?["finishedAt"] as? String).flatMap(stamp.date(from:))
+            )
+            result.append(summary)
+        }
+        return result
     }
 }

@@ -16,6 +16,9 @@ final class GuardStoreAlarmTests: XCTestCase {
         root = FileManager.default.temporaryDirectory.appendingPathComponent("guard-store-\(UUID().uuidString)")
         project = root.appendingPathComponent("demo")
         try FileManager.default.createDirectory(at: project.appendingPathComponent(".claude"), withIntermediateDirectories: true)
+        // 接入看 .hubagents/structure.yaml；guard.json 在这里只用来指定一个假的检查命令。
+        try FileManager.default.createDirectory(at: project.appendingPathComponent(".hubagents"), withIntermediateDirectories: true)
+        try "version: 1\n".write(to: project.appendingPathComponent(".hubagents/structure.yaml"), atomically: true, encoding: .utf8)
         try FileManager.default.createDirectory(at: project.appendingPathComponent("runtime/guard"), withIntermediateDirectories: true)
         try #"{"protocol":1,"report":"cat state.json; exit $(cat code)","events":"runtime/guard/events.jsonl"}"#
             .write(to: project.appendingPathComponent(".claude/guard.json"), atomically: true, encoding: .utf8)
@@ -106,7 +109,7 @@ final class GuardStoreAlarmTests: XCTestCase {
         try await check(store)
         XCTAssertFalse(store.entry(project.path)?.alarms.isEmpty ?? true)
 
-        try FileManager.default.removeItem(at: project.appendingPathComponent(".claude/guard.json"))
+        try FileManager.default.removeItem(at: project.appendingPathComponent(".hubagents/structure.yaml"))
         store.sessionDidStop(projectPath: project.path)
         let entry = try XCTUnwrap(store.entry(project.path))
         XCTAssertEqual(entry.status, .notIntegrated)
@@ -115,8 +118,7 @@ final class GuardStoreAlarmTests: XCTestCase {
         XCTAssertEqual(store.integrated.count, 0)
 
         // 声明加回来：下一次收工就重新接入，不用等 discover。
-        try #"{"protocol":1,"report":"cat state.json; exit $(cat code)","events":"runtime/guard/events.jsonl"}"#
-            .write(to: project.appendingPathComponent(".claude/guard.json"), atomically: true, encoding: .utf8)
+        try "version: 1\n".write(to: project.appendingPathComponent(".hubagents/structure.yaml"), atomically: true, encoding: .utf8)
         try setState(errors: 0)
         try await check(store)
         XCTAssertEqual(store.entry(project.path)?.status, .clean)

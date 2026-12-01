@@ -305,7 +305,7 @@ npm 包，项目里固定版本（`devDependencies`），CI 里 `npx hubagents c
 
 ## Hub 侧
 
-- 发现：项目根有 `.hubagents/` 就算接入（`.claude/guard.json` 继续兼容）。
+- 发现：项目根有 `.hubagents/structure.yaml` 才算接入。只有旧的 `.claude/guard.json` 不算接入（列在未接入里并注明），因为它的规则在项目自己的脚本里，没有声明可看。
 - 检查：调用项目里固定版本的 `hubagents check`；没装就用 Hub 自带的版本。
 - 展示：目录链路图节点点开显示槽位说明；顶部「目录结构标准」卡片；「复制给 AI」直接用 `map` 的输出。
 - 文字来源：一律遵守「核心原则：Hub 不自说自话」。体量项只显示事实 + 项目的 `why` / `advice` / 豁免 `reason`；
@@ -417,7 +417,7 @@ AI 常在开发目录里建无关目录、留日志和编译产物、留未提�
   ```
 
 ### Hub 接入
-- 项目有 `.claude/guard.json` 用它；只有 `.hubagents/` 时用 hubagents（优先项目 `node_modules/.bin/hubagents`）。两者都有时只用 guard.json——并行比对放在 CI 里，不同时接进 Hub，避免同一问题报两遍。
+- 已接入的项目（有 `.hubagents/structure.yaml`）默认用 hubagents（优先项目 `node_modules/.bin/hubagents`）；同时有 `.claude/guard.json` 时用它指定的命令（迁移并行期）——并行比对放在 CI 里，不同时接进 Hub，避免同一问题报两遍。
 - **信任**：`extensions.report` 和 hubagents 都会执行项目仓库里的东西。Hub 对新接入项目**第一次执行前需要人确认**（状态显示「待确认」，一次都不执行）；确认记录按「report 命令 + `.claude/guard.json` 原文 + `.hubagents/project.yaml` 原文」的指纹保存，任何一个变了都要重新确认。
 - 事件流：同时盯声明里的那个和（有 `.hubagents/` 时）`runtime/hubagents/events.jsonl`，合并后按时间倒序显示。
 - **新出现的错位目录要报警**：比较前后两份报告的 `directories`，取最上层的 `stray` / `ignored-undeclared` 目录，只要有上一次没有的就发通知，不管违规数原来是不是零。启动后第一次检查不报；上一份报告没有 `directories` 时没有比较基准，也不报。

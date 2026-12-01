@@ -76,7 +76,7 @@ public final class HubSocketServer: @unchecked Sendable {
             let payload = decision ?? .allow
             if let encoded = try? JSONEncoder().encode(payload),
                let text = String(data: encoded, encoding: .utf8) {
-                HubLog.ipc.notice("回写决策 \(text, privacy: .public)")
+                HubLog.ipc.info("回写决策 \(text)")
                 UnixSocket.writeLine(fd: clientFd, text)
             }
         }

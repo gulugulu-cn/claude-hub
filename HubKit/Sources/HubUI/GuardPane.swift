@@ -124,7 +124,7 @@ struct GuardPane: View {
                 .padding(.bottom, 6)
 
                 if guards.integrated.isEmpty {
-                    Text("还没有项目接入。项目根下放一个 .claude/guard.json 就算接入。")
+                    Text("还没有项目接入。项目根下有 .hubagents/structure.yaml 就算接入，点下面未接入的项目可以生成初稿。")
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
                         .padding(.vertical, 8)
@@ -135,10 +135,15 @@ struct GuardPane: View {
                 }
 
                 Divider().padding(.top, 2)
-                DisclosureGroup(isExpanded: $showNotIntegrated) {
+                WideDisclosure(isExpanded: $showNotIntegrated) {
                     ForEach(guards.notIntegrated) { entry in
                         HStack {
                             Text(entry.name).font(.system(size: 12))
+                            if GuardManifest.hasLegacyOnly(projectPath: entry.path) {
+                                Text("有旧版 .claude/guard.json，不算接入")
+                                    .font(.system(size: 10))
+                                    .foregroundStyle(.secondary)
+                            }
                             Spacer()
                             Text("接入…").font(.system(size: 11)).foregroundStyle(IslandTheme.busy)
                             GuardStatusBadge(status: .notIntegrated)
@@ -358,6 +363,11 @@ private struct GuardDetail: View {
                                 Spacer()
                                 Text("\(group.items.count) 条")
                                     .font(.system(size: 11)).foregroundStyle(.secondary)
+                                GuardCopyForAIButton(
+                                    prompt: fixPrompt(report, group.items),
+                                    title: "复制给 AI 修改",
+                                    help: fixCopyHelp
+                                )
                             }
                             ForEach(Array(foldedItems(group.items, report).enumerated()), id: \.offset) { _, row in
                                 switch row {
@@ -376,9 +386,27 @@ private struct GuardDetail: View {
                 }
             }
         } header: {
-            sectionTitle("违规", count: report.violations.count)
+            HStack {
+                sectionTitle("违规", count: report.violations.count)
+                Spacer()
+                if !report.violations.isEmpty {
+                    GuardCopyForAIButton(
+                        prompt: fixPrompt(report, report.violations),
+                        title: "全部复制给 AI 修改",
+                        help: fixCopyHelp
+                    )
+                    .padding(.top, 4)
+                }
+            }
         }
         .id(GuardAnchor.violations)
+    }
+
+    private func fixPrompt(_ report: GuardReport, _ items: [GuardViolation]) -> String {
+        GuardOnboarding.fixPrompt(
+            project: report.project ?? entry.name, projectPath: entry.path, violations: items,
+            hubagents: GuardStore.hubagentsCommand ?? "hubagents", specPath: GuardStore.specPath
+        )
     }
 
     private func modules(_ report: GuardReport) -> some View {
@@ -411,7 +439,7 @@ private struct GuardDetail: View {
                 ForEach(Array(pressured.enumerated()), id: \.offset) { _, budget in
                     GuardPressureCard(budget: budget, project: entry.name)
                 }
-                DisclosureGroup(isExpanded: $showAllBudgets) {
+                WideDisclosure(isExpanded: $showAllBudgets) {
                     VStack(alignment: .leading, spacing: 0) {
                         ForEach(Array(all.enumerated()), id: \.offset) { i, budget in
                             if i > 0 { Divider() }
@@ -515,11 +543,12 @@ private struct GuardViolationRow: View {
                     .font(.system(size: 12, design: .monospaced))
                     .textSelection(.enabled)
             }
-            Text(item.message).font(.system(size: 12))
+            Text(item.message).font(.system(size: 12)).textSelection(.enabled)
             if showHint, let hint = item.hint, !hint.isEmpty {
                 Label(hint, systemImage: "lightbulb")
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
             }
         }
         .padding(.leading, 4)
@@ -691,6 +720,10 @@ private struct GuardRealTreeView: View {
     private struct Row: Identifiable {
         let item: Item
         let prefix: String
+        /// 这个目录自己所在的未折叠组（出「复制给 AI」用）。在 `rows` 里查好带出来：
+        /// `groups` 是全量分组的计算属性，每行再查一次 = 每行都把上千个目录重分一遍组，
+        /// claude-hub 默认展开 1185 行时打开页面要卡好几秒（实测）。
+        var copyGroup: GuardMisplacedGroup? = nil
         var id: String {
             switch item {
             case .node(let node): return node.path
@@ -718,7 +751,9 @@ private struct GuardRealTreeView: View {
             }
             for (i, item) in items.enumerated() {
                 let last = i == items.count - 1
-                out.append(Row(item: item, prefix: top ? "" : lead + (last ? "└─ " : "├─ ")))
+                var row = Row(item: item, prefix: top ? "" : lead + (last ? "└─ " : "├─ "))
+                if case .node(let node) = item, let group = groups[node.path], !group.isFolded { row.copyGroup = group }
+                out.append(row)
                 let next = top ? "" : lead + (last ? "   " : "│  ")
                 switch item {
                 case .node(let node):
@@ -735,10 +770,12 @@ private struct GuardRealTreeView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             summary
-            VStack(alignment: .leading, spacing: 0) {
+            // 懒加载：大仓库默认展开上千行（claude-hub 1185 行），一次性全排版要近一秒。
+            // 行高固定 22，滚到下面「超限与接近上限」时位置估算也是准的。
+            LazyVStack(alignment: .leading, spacing: 0) {
                 ForEach(rows) { row in
                     switch row.item {
-                    case .node(let node): rowView(node, prefix: row.prefix)
+                    case .node(let node): rowView(node, prefix: row.prefix, copyGroup: row.copyGroup)
                     case .group(let group, _): groupRow(group, prefix: row.prefix)
                     }
                 }
@@ -773,7 +810,7 @@ private struct GuardRealTreeView: View {
         nodes.flatMap { [$0] + flatten($0.children) }
     }
 
-    private func rowView(_ node: GuardRealNode, prefix: String) -> some View {
+    private func rowView(_ node: GuardRealNode, prefix: String, copyGroup: GuardMisplacedGroup?) -> some View {
         let open = isOpen(node)
         let status = node.info?.status
         let tint: Color = status == "stray" ? IslandTheme.danger
@@ -813,7 +850,7 @@ private struct GuardRealTreeView: View {
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(node.errors > 0 ? IslandTheme.danger : IslandTheme.waiting)
             }
-            if let group = groups[node.path], !group.isFolded {
+            if let group = copyGroup {
                 GuardCopyForAIButton(prompt: group.aiPrompt(project: projectName, report: report,
                                                             fileNames: group.sampleFileNames(projectPath: projectPath)),
                                      help: misplacedCopyHelp)
@@ -1102,6 +1139,48 @@ struct GuardCopyForAIButton: View {
         .help(help)
     }
 }
+
+/// 整行都能点的折叠组。
+///
+/// macOS 的 `DisclosureGroup` 只有那个小三角能点，点文字没反应 —— 「未接入（52）」这种
+/// 一行字的入口，人一定是去点字的。这里把三角和标题做成一个整行宽的按钮。
+struct WideDisclosure<Content: View, Label: View>: View {
+    @Binding var isExpanded: Bool
+    @ViewBuilder let content: () -> Content
+    @ViewBuilder let label: () -> Label
+
+    init(isExpanded: Binding<Bool>, @ViewBuilder content: @escaping () -> Content, @ViewBuilder label: @escaping () -> Label) {
+        _isExpanded = isExpanded
+        self.content = content
+        self.label = label
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Button {
+                withAnimation(.easeInOut(duration: 0.15)) { isExpanded.toggle() }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .rotationEffect(.degrees(isExpanded ? 90 : 0))
+                    label()
+                    Spacer(minLength: 0)
+                }
+                .padding(.vertical, 4)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            if isExpanded {
+                content()
+            }
+        }
+    }
+}
+
+private let fixCopyHelp = "复制这些条目的事实（规则、位置、检查器原话、项目写的提示），粘贴到这个项目的 Claude 会话里，由它按项目约定判断是改代码还是改规则。"
 
 private let misplacedCopyHelp = "复制这些目录的事实（位置、数量、大小、里面的文件名、项目已声明的忽略位置），粘贴到这个项目的 Claude 会话里，由它查是哪个程序、哪份配置写出来的。"
 

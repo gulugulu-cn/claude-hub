@@ -4,7 +4,7 @@ import SwiftUI
 
 /// 发布页。
 ///
-/// 四个页签都用系统的分组表单：标签在左、内容在右，和「系统设置」一个样子。
+/// 三个页签都用系统的分组表单：标签在左、内容在右，和「系统设置」一个样子。
 /// 不再用一张张灰卡片 —— 卡片套卡片再加两层侧栏，一屏里全是框。
 struct PublisherPane: View {
     @Bindable var publisher: PublisherStore
@@ -17,7 +17,6 @@ struct PublisherPane: View {
     enum PublisherTab: String, CaseIterable {
         case publish = "项目"
         case servers = "服务器"
-        case keys = "SSH Key"
         case engines = "AI 引擎"
     }
 
@@ -37,6 +36,13 @@ struct PublisherPane: View {
             .padding(.top, 20)
             .padding(.bottom, 12)
             VaultStateBanner(state: publisher.vaultState)
+            // 写加密库失败以前只在「AI 引擎」页显示：在别的页签勾掉一个手册、换一把 Key 没存上，
+            // 界面上什么都看不出来，下次打开又是原样。放到所有页签上面。
+            if let error = publisher.saveError {
+                PublishStyle.problem(error)
+                    .padding(.horizontal, 20)
+                    .padding(.bottom, 8)
+            }
             Divider()
 
             switch tab {
@@ -44,13 +50,15 @@ struct PublisherPane: View {
                 PublishProjectsView(publisher: publisher, projects: projects, selection: $selection)
             case .servers:
                 PublishServersView(publisher: publisher)
-            case .keys:
-                PublishKeysView(publisher: publisher)
             case .engines:
                 PublishEnginesView(publisher: publisher)
             }
         }
-        .onAppear { publisher.refreshInstallStates() }
+        .onAppear {
+            publisher.refreshInstallStates()
+            publisher.locateMaintenance(projects: projects.projects)
+            publisher.refreshLastRuns()
+        }
         // 从车间点进来时，不管上次停在哪个页签，都回到「项目」。
         .onChange(of: selection) { _, new in if new != nil { tab = .publish } }
     }
@@ -85,6 +93,21 @@ enum PublishStyle {
                 .labelsHidden()
                 .multilineTextAlignment(.leading)
                 .frame(maxWidth: 320)
+        }
+    }
+
+    /// 主按钮的悬停反馈。macOS 的大按钮悬停时没有任何变化，人会以为点不了。
+    struct HoverFeedback: ViewModifier {
+        @Environment(\.isEnabled) private var enabled
+        @State private var hovering = false
+
+        func body(content: Content) -> some View {
+            content
+                .brightness(hovering && enabled ? 0.1 : 0)
+                .scaleEffect(hovering && enabled ? 1.02 : 1)
+                .animation(.easeOut(duration: 0.12), value: hovering)
+                .pointerStyle(enabled ? .link : nil)
+                .onHover { hovering = $0 }
         }
     }
 
@@ -138,9 +161,6 @@ private struct EngineSection: View {
             LabeledContent("API Key") { keyControls }
             LabeledContent("CLI") { installControls }
             LabeledContent("隔离测试") { testControls }
-            if let error = publisher.saveError {
-                PublishStyle.problem(error)
-            }
         }
     }
 
@@ -148,7 +168,10 @@ private struct EngineSection: View {
 
     @ViewBuilder
     private var keyControls: some View {
-        if publisher.hasKey(for: engine), !replacing {
+        if publisher.vaultState == .pending {
+            // Key 多半已经存着，只是钥匙串还没放行；这时让人重新粘贴只会得到「保存失败」。
+            Text("等钥匙串授权…").foregroundStyle(.secondary)
+        } else if publisher.hasKey(for: engine), !replacing {
             HStack(spacing: 8) {
                 Text("已保存 \(publisher.keyHint(for: engine) ?? "")").foregroundStyle(.secondary)
                 Button("更换") { replacing = true }
@@ -178,7 +201,8 @@ private struct EngineSection: View {
     }
 
     private func save() {
-        guard publisher.setKey(draft, for: engine) else { return }
+        // 回车提交绕得过按钮的 disabled。
+        guard publisher.vaultState.canWrite, publisher.setKey(draft, for: engine) else { return }
         draft = ""
         replacing = false
     }
@@ -249,6 +273,8 @@ private struct EngineSection: View {
 
     private var testHint: String {
         if publisher.canTest(engine) { return "确认 Key 可用、AI 的 shell 读不到 Key。通过后才能发布，会产生少量费用。" }
+        // 钥匙串没交出主密钥时 Key 其实在，只是还读不到。
+        if publisher.vaultState == .pending { return "等钥匙串授权后才能读到已保存的 Key。" }
         var missing: [String] = []
         if !publisher.hasKey(for: engine) { missing.append("填写 API Key") }
         if case .installed = publisher.installState(for: engine) {} else { missing.append("下载 CLI") }

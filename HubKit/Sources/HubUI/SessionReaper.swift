@@ -193,10 +193,10 @@ public final class SessionReaper {
             }
             strikes[sessionId] = nil
             if resumable { reaped.append(record) }
-            HubLog.app.notice("""
-            终端已关，结束会话 \(record.name, privacy: .public)\
-            （\(sessionId, privacy: .public)，\
-            \(resumable ? "可接回" : "无 transcript，不入名册", privacy: .public)）
+            HubLog.app.info("""
+            终端已关，结束会话 \(record.name)\
+            （\(sessionId)，\
+            \(resumable ? "可接回" : "无 transcript，不入名册")）
             """)
         }
 

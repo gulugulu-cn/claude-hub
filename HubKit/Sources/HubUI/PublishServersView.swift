@@ -1,24 +1,27 @@
 import HubPublisher
 import SwiftUI
 
-/// 服务器管理：上面一排机器，下面是选中那台的详情。
+/// 服务器管理：左边列表，右边选中那台的详情。和「项目」页签同一个布局。
 ///
-/// 机器排成一排、每台下面一根状态条，和灵动岛上的小人是同一套画法：
-/// 蓝 = 正在体检，绿 = 正常，琥珀 = 该看一眼，红 = 连不上，灰 = 还没测。
+/// 以前上面是一排像素机器磁贴、下面一长串表单（连接信息 + 三行指纹 + 体检 + 保存按钮），
+/// SSH Key 还在另一个页签。东西太多，人找不到「这台机器能不能连」这一句话。
+/// 现在详情只剩两块：连接（地址、Key、角色）和状态（指纹、体检），细节默认折叠。
 struct PublishServersView: View {
     @Bindable var publisher: PublisherStore
 
     @State private var selection: UUID?
     /// 正在新建的服务器，保存前不在列表里。
     @State private var creating: PublishServer?
+    @State private var importing = false
 
     private var selected: PublishServer? {
         publisher.servers.first { $0.id == selection }
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            rack
+        HStack(spacing: 0) {
+            sidebar
+            Divider()
             detail
         }
         .onAppear {
@@ -26,44 +29,70 @@ struct PublishServersView: View {
         }
     }
 
-    // MARK: - 机架
+    // MARK: - 列表
 
-    private var rack: some View {
-        ScrollView(.horizontal) {
-            HStack(spacing: 6) {
-                ForEach(publisher.servers) { server in
-                    Button {
-                        creating = nil
-                        selection = server.id
-                    } label: {
-                        ServerTile(
-                            server: server,
-                            state: ServerLight(publisher: publisher, server: server),
-                            selected: creating == nil && selection == server.id
-                        )
-                    }
-                    .buttonStyle(.plain)
+    private var sidebar: some View {
+        VStack(spacing: 0) {
+            List(selection: Binding(
+                get: { creating == nil && !importing ? selection : nil },
+                set: { new in
+                    creating = nil
+                    importing = false
+                    selection = new
                 }
+            )) {
+                ForEach(publisher.servers) { server in
+                    let light = ServerLight(publisher: publisher, server: server)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(server.name).lineLimit(1)
+                        HStack(spacing: 5) {
+                            Circle().fill(light.color).frame(width: 6, height: 6)
+                            Text("\(server.role.label) · \(light.label)")
+                                .font(.caption)
+                                // 生产机用琥珀提醒：对它做的事都要多看一眼。
+                                .foregroundStyle(server.role == .production ? IslandTheme.waiting : .secondary)
+                        }
+                    }
+                    .tag(server.id)
+                }
+            }
+            .listStyle(.sidebar)
+            .scrollContentBackground(.hidden)
+            Divider()
+            HStack(spacing: 6) {
                 Button {
                     selection = nil
+                    importing = false
                     creating = PublishServer()
                 } label: {
-                    AddServerTile(selected: creating != nil)
+                    Label("添加", systemImage: "plus")
                 }
-                .buttonStyle(.plain)
+                if publisher.maintenance != nil {
+                    Button {
+                        selection = nil
+                        creating = nil
+                        importing = true
+                    } label: {
+                        Label("导入", systemImage: "square.and.arrow.down")
+                    }
+                    .help("从 server-maintenance 的 servers.yaml 和 ~/.ssh/config 导入")
+                }
+                Spacer()
             }
+            .buttonStyle(.borderless)
             .padding(10)
         }
-        .scrollIndicators(.never)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(PublishStyle.panel, in: .rect(cornerRadius: 14, style: .continuous))
-        .padding(.horizontal, 20)
-        .padding(.top, 14)
+        .frame(width: 230)
     }
 
     @ViewBuilder
     private var detail: some View {
-        if let creating {
+        if importing, let maintenance = publisher.maintenance {
+            MaintenanceImportView(publisher: publisher, maintenance: maintenance) {
+                importing = false
+                selection = publisher.servers.first?.id
+            }
+        } else if let creating {
             ServerDetail(publisher: publisher, server: creating, isNew: true) { saved in
                 self.creating = nil
                 selection = saved?.id
@@ -75,7 +104,7 @@ struct PublishServersView: View {
             }
             .id(selected.id)
         } else {
-            PublishStyle.placeholder("server.rack", "点上面的加号添加第一台服务器")
+            PublishStyle.placeholder("server.rack", "点左下角「添加」加第一台服务器")
         }
     }
 }
@@ -109,58 +138,6 @@ struct ServerLight {
         self.color = color
         self.label = label
         self.blinking = blinking
-    }
-}
-
-private struct ServerTile: View {
-    let server: PublishServer
-    let state: ServerLight
-    let selected: Bool
-
-    var body: some View {
-        VStack(spacing: 6) {
-            PixelServer(light: state.color, blinking: state.blinking)
-            Capsule().fill(state.color).frame(width: 30, height: 4)
-            Text(server.name)
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(.white)
-                .lineLimit(1)
-            Text("\(server.role.label) · \(state.label)")
-                .font(.system(size: 10))
-                // 生产机用琥珀提醒：对它做的事都要多确认一次。
-                .foregroundStyle(server.role == .production ? IslandTheme.waiting : .white.opacity(0.55))
-                .lineLimit(1)
-        }
-        .frame(width: 96)
-        .padding(.vertical, 10)
-        .background(.white.opacity(selected ? 0.12 : 0), in: .rect(cornerRadius: 10, style: .continuous))
-        .contentShape(.rect)
-    }
-}
-
-private struct AddServerTile: View {
-    let selected: Bool
-
-    var body: some View {
-        VStack(spacing: 6) {
-            Image(systemName: "plus")
-                .font(.system(size: 16, weight: .medium))
-                .foregroundStyle(.white.opacity(0.7))
-                .frame(width: 48, height: 33)
-                .overlay {
-                    RoundedRectangle(cornerRadius: 4)
-                        .strokeBorder(.white.opacity(0.3), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
-                }
-            Capsule().fill(.clear).frame(width: 30, height: 4)
-            Text("添加服务器")
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(.white.opacity(0.8))
-            Text(" ").font(.system(size: 10))
-        }
-        .frame(width: 96)
-        .padding(.vertical, 10)
-        .background(.white.opacity(selected ? 0.12 : 0), in: .rect(cornerRadius: 10, style: .continuous))
-        .contentShape(.rect)
     }
 }
 
@@ -248,16 +225,22 @@ private struct HealthGauge: View {
     }
 }
 
-/// 一台服务器：连接信息、指纹、体检。
+/// 一台服务器：连接（地址、Key、角色）和状态（指纹、体检）。
+///
+/// 已有的服务器改完就存（回车或离开输入框），不再有「保存」按钮：
+/// 以前改了 Key 忘点保存，回到项目页还是「还没有选 SSH Key」。新建的要先填齐再「添加」。
 private struct ServerDetail: View {
     @Bindable var publisher: PublisherStore
     let server: PublishServer
     let isNew: Bool
-    /// 保存或取消后回调。参数是保存后的服务器，nil = 取消或已删除。
+    /// 新建保存、取消或删除后回调。参数是保存后的服务器，nil = 取消或已删除。
     let onFinish: (PublishServer?) -> Void
 
     @State private var draft: PublishServer
     @State private var error: String?
+    @State private var showFingerprints = false
+    @State private var showHealth = false
+    @State private var confirmingDelete = false
 
     init(
         publisher: PublisherStore,
@@ -272,29 +255,18 @@ private struct ServerDetail: View {
         _draft = State(initialValue: server)
     }
 
-    /// 比对时不看指纹：指纹不是这个表单能改的。
-    private var hasChanges: Bool {
-        var comparable = draft
-        comparable.hostKey = server.hostKey
-        return comparable != server
-    }
-
-    private var addressChanged: Bool {
-        !isNew && (draft.host != server.host || draft.port != server.port)
-    }
-
     var body: some View {
         Form {
-            basicsSection
+            connectionSection
             if !isNew {
-                hostKeySection
-                connectionSection
+                statusSection
+                if let health = publisher.health(serverID: server.id), !health.containerList.isEmpty {
+                    DeployedProjectsSection(publisher: publisher, server: server, projects: health.projects)
+                }
                 Section {
                     HStack {
                         Spacer()
-                        Button("删除这台服务器") {
-                            if publisher.removeServer(id: server.id) { onFinish(nil) }
-                        }
+                        Button("删除这台服务器", role: .destructive) { confirmingDelete = true }
                     }
                 }
             }
@@ -304,61 +276,55 @@ private struct ServerDetail: View {
         // 分组表单有最大宽度并且自己居中；钉在左边，左边缘才和页面标题对齐。
         .frame(maxWidth: 744)
         .frame(maxWidth: .infinity, alignment: .leading)
+        .onChange(of: server) { _, new in draft = new }
+        .alert("删除「\(server.name)」？", isPresented: $confirmingDelete) {
+            Button("取消", role: .cancel) {}
+            Button("删除", role: .destructive) {
+                if publisher.removeServer(id: server.id) { onFinish(nil) }
+            }
+        } message: {
+            Text("用到它的项目会变成「没选服务器」。导入的 SSH Key 不会删。")
+        }
     }
 
-    // MARK: - 连接信息
+    // MARK: - 连接
 
-    private var basicsSection: some View {
+    private var connectionSection: some View {
         Section {
-            PublishStyle.field("名称", text: $draft.name, prompt: "例如 测试机 1")
-            PublishStyle.field("地址", text: $draft.host, prompt: "域名或 IP")
-            LabeledContent("端口") {
-                TextField("", value: $draft.port, format: .number.grouping(.never), prompt: Text("22"))
-                    .textFieldStyle(.roundedBorder)
-                    .labelsHidden()
-                    .multilineTextAlignment(.leading)
-                    .frame(width: 90)
+            ServerField(title: "名称", prompt: "例如 测试机 1", value: draft.name) { draft.name = $0; autosave() }
+            ServerField(title: "地址", prompt: "域名或 IP", value: draft.host) { draft.host = $0; autosave() }
+            ServerField(title: "用户", prompt: "例如 deploy", value: draft.user) { draft.user = $0; autosave() }
+            ServerField(title: "端口", prompt: "22", value: String(draft.port), width: 90) { text in
+                draft.port = Int(text.trimmingCharacters(in: .whitespaces)) ?? draft.port
+                autosave()
             }
-            PublishStyle.field("用户", text: $draft.user, prompt: "例如 deploy")
-            Picker("角色", selection: $draft.role) {
+            Picker("角色", selection: Binding(get: { draft.role }, set: { draft.role = $0; autosave() })) {
                 ForEach(ServerRole.allCases, id: \.self) { Text($0.label).tag($0) }
             }
-            if publisher.identities.isEmpty {
-                LabeledContent("SSH Key", value: "先到「SSH Key」页导入")
-            } else {
-                Picker("SSH Key", selection: $draft.identityID) {
-                    Text("未选择").tag(UUID?.none)
-                    ForEach(publisher.identities) { identity in
-                        Text(identity.name).tag(UUID?.some(identity.id))
-                    }
-                }
+            SSHKeyPicker(publisher: publisher, selection: draft.identityID) { id in
+                draft.identityID = id
+                autosave()
             }
             if let error {
                 PublishStyle.problem(error)
             }
-            HStack {
-                Spacer()
-                if isNew { Button("取消") { onFinish(nil) } }
-                Button("保存", action: save)
-                    .buttonStyle(.borderedProminent)
-                    .disabled(!isNew && !hasChanges)
+            if isNew {
+                HStack {
+                    Spacer()
+                    Button("取消") { onFinish(nil) }
+                    Button("添加", action: create).buttonStyle(.borderedProminent)
+                }
             }
         } header: {
-            Text(isNew ? "添加服务器" : "连接信息")
-        } footer: {
-            if addressChanged {
-                Text("改了地址或端口，保存后要重新固定指纹。")
-            } else if draft.role == .production {
-                Text("生产机不能选作构建机。")
-            }
+            Text(isNew ? "添加服务器" : "连接")
         }
     }
 
-    private func save() {
-        var candidate = draft
-        candidate.name = candidate.name.trimmingCharacters(in: .whitespacesAndNewlines)
-        candidate.host = candidate.host.trimmingCharacters(in: .whitespacesAndNewlines)
-        candidate.user = candidate.user.trimmingCharacters(in: .whitespacesAndNewlines)
+    /// 已有的服务器：改一项存一项。填得不完整（比如地址清空了）先不存，把原因摆出来。
+    private func autosave() {
+        guard !isNew else { return }
+        let candidate = trimmed(draft)
+        guard candidate != server else { return }
         if let problem = candidate.validationError {
             error = problem
             return
@@ -368,28 +334,87 @@ private struct ServerDetail: View {
             return
         }
         error = nil
-        draft = publisher.servers.first { $0.id == candidate.id } ?? candidate
-        if isNew { onFinish(candidate) }
     }
 
-    // MARK: - 指纹
+    private func create() {
+        let candidate = trimmed(draft)
+        if let problem = candidate.validationError {
+            error = problem
+            return
+        }
+        guard publisher.saveServer(candidate) else {
+            error = publisher.saveError ?? "保存失败"
+            return
+        }
+        onFinish(candidate)
+    }
 
-    private var hostKeySection: some View {
+    private func trimmed(_ server: PublishServer) -> PublishServer {
+        var candidate = server
+        candidate.name = candidate.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        candidate.host = candidate.host.trimmingCharacters(in: .whitespacesAndNewlines)
+        candidate.user = candidate.user.trimmingCharacters(in: .whitespacesAndNewlines)
+        return candidate
+    }
+
+    // MARK: - 状态
+
+    private var statusSection: some View {
         Section {
-            if let pin = server.hostKey {
-                LabeledContent("状态") { PublishStyle.status("已固定", color: IslandTheme.shell) }
-                fingerprintRows(pin)
-            } else {
-                LabeledContent("状态", value: "还没有固定")
+            LabeledContent("指纹") { fingerprintStatus }
+            if server.hostKey == nil || publisher.hostKeyScans[server.id] != nil {
+                scanControls
+            } else if let pin = server.hostKey {
+                DisclosureGroup("查看指纹", isExpanded: $showFingerprints) {
+                    fingerprintRows(pin)
+                    HStack {
+                        Spacer()
+                        Button("重新获取指纹") { publisher.scanHostKey(serverID: server.id) }
+                    }
+                }
             }
-            scanControls
+            LabeledContent("连接") {
+                HStack(spacing: 10) {
+                    let light = ServerLight(publisher: publisher, server: server)
+                    if light.blinking { ProgressView().controlSize(.small) }
+                    PublishStyle.status(light.label, color: light.color)
+                    Button("测试连接") { publisher.testConnection(serverID: server.id) }
+                        .disabled(!publisher.canTestConnection(serverID: server.id))
+                        .help(publisher.canTestConnection(serverID: server.id)
+                              ? "连上去看负载、内存、磁盘和容器。只跑只读命令。" : testHint)
+                }
+            }
+            connectionProblem
+            if let health = publisher.health(serverID: server.id) {
+                DisclosureGroup(healthSummary(health), isExpanded: $showHealth) {
+                    healthRows(health)
+                }
+            }
         } header: {
-            Text("服务器指纹")
+            Text("状态")
         } footer: {
             if server.hostKey == nil {
                 Text("连接前要先固定指纹。之后服务器身份一变就拒绝连接，防止连到冒充的机器。")
             }
         }
+    }
+
+    @ViewBuilder
+    private var fingerprintStatus: some View {
+        if server.hostKey != nil {
+            PublishStyle.status("已固定", color: IslandTheme.shell)
+        } else {
+            PublishStyle.status("还没有固定", color: IslandTheme.waiting)
+        }
+    }
+
+    /// 体检结果收成一行：要紧的（磁盘快满）直接写在这一行里，不用展开就看得到。
+    private func healthSummary(_ health: ServerHealth) -> String {
+        var parts: [String] = []
+        if let percent = health.diskUsedPercent { parts.append("磁盘 \(percent)%") }
+        if let fraction = health.memoryFraction { parts.append("内存 \(Int(fraction * 100))%") }
+        if let containers = health.containers { parts.append("\(containers) 个容器") }
+        return parts.isEmpty ? "体检详情" : parts.joined(separator: " · ")
     }
 
     @ViewBuilder
@@ -424,10 +449,8 @@ private struct ServerDetail: View {
         case nil:
             HStack {
                 Spacer()
-                Button(server.hostKey == nil ? "获取指纹" : "重新获取指纹") {
-                    publisher.scanHostKey(serverID: server.id)
-                }
-                .disabled(hasChanges)
+                Button("获取指纹") { publisher.scanHostKey(serverID: server.id) }
+                    .buttonStyle(.borderedProminent)
             }
         }
     }
@@ -436,41 +459,13 @@ private struct ServerDetail: View {
         ForEach(pin.fingerprints, id: \.self) { fingerprint in
             LabeledContent("\(label) \(fingerprint.keyType)") {
                 Text(fingerprint.sha256)
-                    .font(.system(.body, design: .monospaced))
+                    .font(.system(.caption, design: .monospaced))
                     .textSelection(.enabled)
             }
         }
     }
 
     // MARK: - 体检
-
-    private var connectionSection: some View {
-        Section {
-            LabeledContent("状态") {
-                let light = ServerLight(publisher: publisher, server: server)
-                HStack(spacing: 8) {
-                    if light.blinking { ProgressView().controlSize(.small) }
-                    PublishStyle.status(light.label, color: light.color)
-                }
-            }
-            if let health = publisher.health(serverID: server.id) {
-                healthRows(health)
-            }
-            connectionProblem
-            HStack {
-                Spacer()
-                Button("体检") { publisher.testConnection(serverID: server.id) }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(!publisher.canTestConnection(serverID: server.id) || hasChanges)
-            }
-        } header: {
-            Text("体检")
-        } footer: {
-            Text(publisher.canTestConnection(serverID: server.id)
-                ? "连上去看负载、内存、磁盘和容器。只用这里导入的 key 和固定的指纹，只跑只读命令。"
-                : testHint)
-        }
-    }
 
     @ViewBuilder
     private func healthRows(_ health: ServerHealth) -> some View {
@@ -511,7 +506,7 @@ private struct ServerDetail: View {
         case .finished(.hostKeyChanged):
             PublishStyle.problem("服务器指纹和固定的不一样，已拒绝连接。确认服务器重装过之后，再重新获取并固定。")
         case .finished(.keyRejected):
-            PublishStyle.problem("服务器拒绝了这把 key。确认公钥已加到 \(server.user) 的 ~/.ssh/authorized_keys。")
+            PublishStyle.problem("服务器拒绝了这把 key。点「复制公钥」，加到 \(server.user) 的 ~/.ssh/authorized_keys。")
         case .finished(.unreachable(let reason)):
             PublishStyle.problem("连不上：\(reason)")
         case .finished(.failed(let reason)):
@@ -525,6 +520,143 @@ private struct ServerDetail: View {
         var missing: [String] = []
         if server.identityID == nil { missing.append("选择 SSH Key") }
         if server.hostKey == nil { missing.append("固定指纹") }
-        return missing.joined(separator: "并") + "后可以体检。"
+        return missing.joined(separator: "并") + "后可以测试连接。"
+    }
+}
+
+/// 回车或离开输入框才提交的一行。每敲一个字写一次加密库没有必要，也会让地址改到一半就去扫指纹。
+private struct ServerField: View {
+    let title: String
+    let prompt: String
+    let value: String
+    var width: CGFloat? = nil
+    let onCommit: (String) -> Void
+
+    @State private var text = ""
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        LabeledContent(title) {
+            TextField("", text: $text, prompt: Text(prompt))
+                .textFieldStyle(.roundedBorder)
+                .labelsHidden()
+                .multilineTextAlignment(.leading)
+                .frame(maxWidth: width ?? 320)
+                .frame(width: width)
+                .focused($focused)
+                .onSubmit(commit)
+        }
+        .onAppear { text = value }
+        .onChange(of: value) { _, new in if !focused { text = new } }
+        .onChange(of: focused) { _, isFocused in if !isFocused { commit() } }
+        .onDisappear(perform: commit)
+    }
+
+    private func commit() {
+        guard text != value else { return }
+        onCommit(text)
+    }
+}
+
+/// 服务器上跑着哪些项目：按 compose 目录归组，列出目录、容器和 docker 日志的位置与大小。
+///
+/// 数据来自体检（只读命令），这里只看不改。docker 的 json 日志默认不轮转，一直长到把磁盘写满，
+/// 所以按日志大小排序、大的标黄标红。
+private struct DeployedProjectsSection: View {
+    @Bindable var publisher: PublisherStore
+    let server: PublishServer
+    let projects: [ServerHealth.DeployedProject]
+
+    @State private var expanded: Set<String> = []
+
+    private static let warnBytes: Int64 = 200 * 1024 * 1024
+    private static let dangerBytes: Int64 = 1024 * 1024 * 1024
+
+    var body: some View {
+        Section {
+            ForEach(projects) { project in
+                DisclosureGroup(isExpanded: Binding(
+                    get: { expanded.contains(project.id) },
+                    set: { open in if open { expanded.insert(project.id) } else { expanded.remove(project.id) } }
+                )) {
+                    ForEach(project.containers, id: \.name) { container in
+                        containerRow(container)
+                    }
+                } label: {
+                    projectRow(project)
+                }
+            }
+        } header: {
+            Text("部署的项目")
+        } footer: {
+            Text("来自上次体检，只读，不会改服务器。日志是 docker 记的容器输出，默认不轮转，会一直长。")
+        }
+    }
+
+    private func projectRow(_ project: ServerHealth.DeployedProject) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(project.name).fontWeight(.medium)
+                    if let hub = hubProject(for: project) {
+                        Text("Hub 发布：\(hub)")
+                            .font(.caption2)
+                            .padding(.horizontal, 5).padding(.vertical, 1)
+                            .background(IslandTheme.shell.opacity(0.18), in: Capsule())
+                            .foregroundStyle(IslandTheme.shell)
+                    }
+                }
+                Text(project.directory.isEmpty ? "不是 compose 起的" : project.directory)
+                    .font(.caption).foregroundStyle(.secondary)
+                    .lineLimit(1).truncationMode(.middle)
+                    .textSelection(.enabled)
+            }
+            Spacer()
+            Text("\(project.containers.count) 个容器").font(.caption).foregroundStyle(.secondary)
+            logSize(project.logBytes)
+                .frame(minWidth: 80, alignment: .trailing)
+        }
+    }
+
+    private func containerRow(_ container: ServerHealth.Container) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 8) {
+                Text(container.name)
+                Text(container.image).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                    .help("容器创建时用的镜像。Hub 发布是替换容器里的文件，不换镜像，所以这里的版本号可能比线上旧。")
+                Spacer()
+                logSize(container.logBytes ?? 0, known: container.logBytes != nil)
+            }
+            Text(container.logPath)
+                .font(.caption.monospaced()).foregroundStyle(.tertiary)
+                .lineLimit(1).truncationMode(.middle)
+                .textSelection(.enabled)
+                .help(container.logPath)
+        }
+        .padding(.vertical, 2)
+    }
+
+    @ViewBuilder
+    private func logSize(_ bytes: Int64, known: Bool = true) -> some View {
+        if known {
+            Text("日志 " + ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file))
+                .monospacedDigit()
+                .foregroundStyle(bytes >= Self.dangerBytes ? IslandTheme.danger
+                                 : bytes >= Self.warnBytes ? IslandTheme.waiting : .secondary)
+        } else {
+            Text("日志大小读不到").font(.caption).foregroundStyle(.tertiary)
+                .help("日志在 /var/lib/docker 下，要免密 sudo 才能看大小")
+        }
+    }
+
+    /// Hub 里配了「发到这台服务器、这个目录」的项目。目录对得上（项目目录在部署目录里面或反过来）就算。
+    private func hubProject(for project: ServerHealth.DeployedProject) -> String? {
+        guard !project.directory.isEmpty else { return nil }
+        let match = publisher.projectConfigs.first { _, config in
+            guard config.targetServerID == server.id, config.remotePath.hasPrefix("/") else { return false }
+            let remote = config.remotePath.hasSuffix("/") ? String(config.remotePath.dropLast()) : config.remotePath
+            return project.directory == remote || project.directory.hasPrefix(remote + "/") || remote.hasPrefix(project.directory + "/")
+        }
+        return match.map { URL(fileURLWithPath: $0.key).lastPathComponent }
     }
 }

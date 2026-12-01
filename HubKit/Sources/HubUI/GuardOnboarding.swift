@@ -69,7 +69,7 @@ struct GuardOnboardingCard: View {
     private func draftView(_ draft: GuardDraft, writing: Bool) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             facts(draft)
-            DisclosureGroup(isExpanded: $showFiles) {
+            WideDisclosure(isExpanded: $showFiles) {
                 VStack(alignment: .leading, spacing: 8) {
                     ForEach(draft.orderedFiles, id: \.name) { file in
                         Text(".hubagents/\(file.name)")

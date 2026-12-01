@@ -97,6 +97,16 @@ public enum SecretLeakGuard {
         let file: String
     }
 
+    /// 所有已物化密钥的值，只给值不给来源。
+    ///
+    /// 给诊断包脱敏用：`HubProjects` 不依赖 `HubIPC`，由 HubUI 取出来传过去。
+    /// 和拦截用的是同一份读法，这样「拦得住的值」和「打得了码的值」永远是同一批。
+    public static func knownSecretValues(
+        home: URL = FileManager.default.homeDirectoryForCurrentUser
+    ) -> [String] {
+        materializedSecrets(home: home).map(\.value)
+    }
+
     /// 读所有物化出来的 `.env`。
     ///
     /// 读**全部**而不是只读当前项目那一份：项目 A 的会话手上不该有项目 B 的密钥，

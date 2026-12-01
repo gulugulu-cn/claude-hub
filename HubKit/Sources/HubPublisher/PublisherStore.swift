@@ -33,8 +33,18 @@ public final class PublisherStore {
     public private(set) var identities: [SSHIdentity] = []
     public private(set) var servers: [PublishServer] = []
     public private(set) var projectConfigs: [String: ProjectPublishConfig] = [:]
+    /// 以前部署用的 server-maintenance 仓库。没有就是 nil，相关界面整块不显示。
+    public internal(set) var maintenance: ServerMaintenance? = ServerMaintenance.locate()
+    /// 本机的 skills，给项目勾选部署手册。
+    public internal(set) var skillCatalog: [SkillCatalog.Skill] = []
+    /// 磁盘上每个项目最近一次发布的结论。重启后车间靠它。
+    public internal(set) var lastRuns: [String: PublishRunSummary] = [:]
+    /// 每个项目最近一次上线成功的记录，发布页上「线上版本」用。
+    public internal(set) var lastDeployed: [String: PublishRunSummary] = [:]
     public private(set) var hostKeyScans: [UUID: HostKeyScanState] = [:]
     public private(set) var connectionStates: [UUID: ConnectionState] = [:]
+    /// 每台服务器上次体检成功的时间。发布页据此决定要不要自动再查一次。
+    public private(set) var healthCheckedAt: [UUID: Date] = [:]
     /// 每个仓库一个发布会话，键同发布配置。
     public private(set) var sessions: [String: PublishSession] = [:]
 
@@ -44,7 +54,7 @@ public final class PublisherStore {
     @ObservationIgnored private let runtime: AgentRuntime
     @ObservationIgnored private var installTasks: [AgentEngine: Task<Void, Never>] = [:]
     /// 发布记录写到哪。不落盘的 store（测试、演示）不写。
-    @ObservationIgnored private var recordsDirectory: String?
+    @ObservationIgnored var recordsDirectory: String?
 
     public enum HostKeyScanState: Equatable, Sendable {
         case running
@@ -117,6 +127,8 @@ public final class PublisherStore {
                 guard let self else { return }
                 if let loaded = await self.file.loadInBackground() { self.apply(loaded) }
                 self.vaultState = self.file.state
+                // 等授权时点过保存会留下「保存失败」；现在能写了，那条提示已经不对。
+                if self.vaultState.canWrite { self.saveError = nil }
                 self.keyVersion += 1
             }
         } else {
@@ -127,6 +139,10 @@ public final class PublisherStore {
         SSHWorkspace.removeStale()
         Self.removeStaleRuns()
         refreshInstallStates()
+        if url != nil {
+            refreshSkills()
+            refreshLastRuns()
+        }
     }
 
     // MARK: - API Key
@@ -177,7 +193,9 @@ public final class PublisherStore {
         let saved = file.save(updated)
         vaultState = file.state
         guard saved else {
-            saveError = "保存失败，原有数据没有改动"
+            saveError = file.state == .pending
+                ? "还在等钥匙串授权，这次改动没保存。授权后再改一次。"
+                : "保存失败，原有数据没有改动"
             return false
         }
         apply(updated)
@@ -355,6 +373,7 @@ public final class PublisherStore {
                 SSHConnectionTest.run(server: server, identity: identity, secret: secret)
             }.value
             self?.connectionStates[serverID] = .finished(outcome)
+            if case .connected = outcome { self?.healthCheckedAt[serverID] = Date() }
         }
     }
 
@@ -423,6 +442,10 @@ public final class PublisherStore {
             title: "部署目录",
             problem: config.remotePath.hasPrefix("/") ? nil : "填写服务器上的绝对路径，例如 /srv/app"
         ))
+        let missing = missingSkills(forKey: key)
+        if !missing.isEmpty {
+            items.append(ReadinessItem(title: "部署手册", problem: "本机找不到 \(missing.joined(separator: "、"))，这次计划不会带上它们"))
+        }
         return items
     }
 
@@ -434,6 +457,10 @@ public final class PublisherStore {
         if server.role == .production { return "「\(server.name)」是生产机，不能当构建机" }
         return connectionProblem(server)
     }
+
+    func targetServerProblemPublic(_ config: ProjectPublishConfig) -> String? { targetServerProblem(config) }
+
+    func secret(forIdentity id: UUID) -> SSHIdentitySecret? { payload.identitySecrets[id.uuidString] }
 
     private func targetServerProblem(_ config: ProjectPublishConfig) -> String? {
         guard let server = servers.first(where: { $0.id == config.targetServerID }) else {
@@ -584,14 +611,20 @@ public final class PublisherStore {
         key: String,
         projectName: String,
         sourcePath: String,
-        snapshot: CheckoutSnapshot
+        snapshot: CheckoutSnapshot,
+        release: PublishSession.ReleaseSteps? = nil,
+        oneClick: Bool = false
     ) {
         let config = config(forKey: key)
+        // 一键发布：计划出来不等人，所以目标现在就得齐。
+        let autoTarget = oneClick ? deployTarget(forKey: key) : nil
+        if oneClick, autoTarget == nil || targetProblem(forKey: key) != nil { return }
         guard startProblem(forKey: key, directoryExists: true) == nil,
               let pin = PinnedCLI.current(for: config.engine),
               let binary = runtime.installedBinary(for: pin),
               let apiKey = payload.apiKeys[config.engine.rawValue] else { return }
         let target = servers.first { $0.id == config.targetServerID }
+        let references = publishReferences(forKey: key, projectName: projectName)
         session(forKey: key).start(PublishSession.Request(
             projectName: projectName,
             sourcePath: sourcePath,
@@ -605,7 +638,12 @@ public final class PublisherStore {
             runtimeDirectory: runtime.directory(for: pin),
             apiKey: apiKey,
             model: config.engine == .claude ? Self.claudeModel : nil,
-            recordsDirectory: recordsDirectory
+            recordsDirectory: recordsDirectory,
+            skills: snapshotSkills(forKey: key),
+            serverMemory: references.0,
+            history: references.1,
+            release: release,
+            autoDeployTo: autoTarget
         ))
     }
 
@@ -620,7 +658,10 @@ public final class PublisherStore {
         updated.servers = servers
         updated.projectConfigs = configs
         _ = commit(updated)
-        for (id, info) in health { connectionStates[id] = .finished(.connected(info)) }
+        for (id, info) in health {
+            connectionStates[id] = .finished(.connected(info))
+            healthCheckedAt[id] = Date()
+        }
         self.sessions = sessions
     }
 

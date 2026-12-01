@@ -94,9 +94,9 @@ public final class IslandController {
         position(panel, on: geo)
         installRootView(geometry: geo)
         updateHitPath()
-        HubLog.island.notice("""
-        按设置重新定位 —— 屏幕 \(screen.localizedName, privacy: .public)，\
-        跟随光标 \(self.placement.followsCursor, privacy: .public)
+        HubLog.island.info("""
+        按设置重新定位 —— 屏幕 \(screen.localizedName)，\
+        跟随光标 \(self.placement.followsCursor)
         """)
     }
 
@@ -130,11 +130,11 @@ public final class IslandController {
         installMouseMonitor()
         observeScreenChanges()
 
-        HubLog.island.notice("""
-        已启动 —— 屏幕 \(screen.localizedName, privacy: .public)，\
-        刘海 \(Int(geo.notchWidth), privacy: .public)×\
-        \(Int(geo.notchHeight), privacy: .public)pt，\
-        中心 X \(geo.centerX, privacy: .public)
+        HubLog.island.info("""
+        已启动 —— 屏幕 \(screen.localizedName)，\
+        刘海 \(Int(geo.notchWidth))×\
+        \(Int(geo.notchHeight))pt，\
+        中心 X \(geo.centerX)
         """)
 
         applyPinnedStateIfNeeded()
@@ -201,10 +201,10 @@ public final class IslandController {
         position(panel, on: geo)
         installRootView(geometry: geo)
         updateHitPath()
-        HubLog.island.notice("""
-        显示器变化，已重新对齐 —— \(screen.localizedName, privacy: .public)，\
-        刘海 \(Int(geo.notchWidth), privacy: .public)×\
-        \(Int(geo.notchHeight), privacy: .public)pt
+        HubLog.island.info("""
+        显示器变化，已重新对齐 —— \(screen.localizedName)，\
+        刘海 \(Int(geo.notchWidth))×\
+        \(Int(geo.notchHeight))pt
         """)
     }
 
@@ -271,10 +271,10 @@ public final class IslandController {
         updateHitPath()
         // 打**实际**形态而不是环境变量的值 —— 之前只打后者，结果钉住失效时
         // 日志照样显示"已钉住"，把排查带偏了。
-        HubLog.island.notice("""
-        形态钉住请求 \(String(describing: pinnedState), privacy: .public)，\
-        实际 \(String(describing: self.model.state), privacy: .public)，\
-        滞留 \(self.model.stalled.count, privacy: .public) 条
+        HubLog.island.info("""
+        形态钉住请求 \(String(describing: pinnedState))，\
+        实际 \(String(describing: self.model.state))，\
+        滞留 \(self.model.stalled.count) 条
         """)
     }
 
@@ -463,8 +463,8 @@ public final class IslandController {
         position(panel, on: geo)
         installRootView(geometry: geo)
         updateHitPath()
-        HubLog.island.notice(
-            "岛跟随光标切到 \(screen.localizedName, privacy: .public)"
+        HubLog.island.info(
+            "岛跟随光标切到 \(screen.localizedName)"
         )
     }
 
@@ -756,7 +756,7 @@ public final class IslandController {
                     self.model.answerFeedback = "内容不合法：\(why)"
                 case .failed(let why):
                     self.model.answerFeedback = "发送失败：\(why)"
-                    HubLog.jump.error("岛上应答失败：\(why, privacy: .public)")
+                    HubLog.jump.error("岛上应答失败：\(why)")
                 }
             }
         }

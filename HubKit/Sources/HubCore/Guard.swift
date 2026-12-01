@@ -9,7 +9,11 @@ import Foundation
 // 解码一律宽松：协议约定「加字段不算不兼容，消费方要忽略不认识的字段」，
 // Codable 默认就忽略多余字段；可能缺的字段全部做成可选，缺了不至于整份报告作废。
 
-/// 接入声明：项目根下的 `.claude/guard.json`。有它 = 已接入。
+/// 接入的判定和检查命令。
+///
+/// **接入 = 项目根有 `.hubagents/structure.yaml`**，规则写在那里、跟着项目的 git 走。
+/// 旧的 `.claude/guard.json` 单独存在不算接入（它的规则在项目自己的脚本里，Hub 看不到声明）；
+/// 已接入的项目里有它时，只用来指定检查命令（迁移并行期）。
 public struct GuardManifest: Codable, Equatable, Sendable {
     public let `protocol`: Int
     /// 在项目根执行的报告命令。
@@ -19,6 +23,19 @@ public struct GuardManifest: Codable, Equatable, Sendable {
     public let events: String?
 
     public static let relativePath = ".claude/guard.json"
+
+    public static let declarationPath = ".hubagents/structure.yaml"
+
+    /// 有没有接入：只看 `.hubagents/structure.yaml`。
+    public static func isDeclared(projectPath: String) -> Bool {
+        FileManager.default.fileExists(atPath: (projectPath as NSString).appendingPathComponent(declarationPath))
+    }
+
+    /// 只有旧的 guard.json、没有 `.hubagents/`：未接入，界面上提一句免得人以为漏扫了。
+    public static func hasLegacyOnly(projectPath: String) -> Bool {
+        !isDeclared(projectPath: projectPath)
+            && FileManager.default.fileExists(atPath: (projectPath as NSString).appendingPathComponent(relativePath))
+    }
 
     public init(protocol: Int, report: String, explain: String? = nil, events: String? = nil) {
         self.protocol = `protocol`
@@ -37,13 +54,13 @@ public struct GuardManifest: Codable, Equatable, Sendable {
     /// 各报一次（LAYOUT 和 HA-LAYOUT），并行比对放在 CI 里做，不同时接进 Hub。
     public static func load(projectPath: String, hubagents: String? = nil) throws -> GuardManifest? {
         let root = URL(fileURLWithPath: projectPath)
+        guard isDeclared(projectPath: projectPath) else { return nil }
         let url = root.appendingPathComponent(relativePath)
         if FileManager.default.fileExists(atPath: url.path) {
             let data = try Data(contentsOf: url)
             return try JSONDecoder().decode(GuardManifest.self, from: data)
         }
-        let declared = root.appendingPathComponent(".hubagents/structure.yaml")
-        guard let hubagents, FileManager.default.fileExists(atPath: declared.path) else { return nil }
+        guard let hubagents else { return nil }
         // 项目自己装了固定版本就用项目的，否则用 Hub 带的那一份。
         let local = root.appendingPathComponent("node_modules/.bin/hubagents")
         let command = FileManager.default.isExecutableFile(atPath: local.path) ? "node_modules/.bin/hubagents" : hubagents

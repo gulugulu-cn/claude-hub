@@ -123,9 +123,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             hookInstall = HookInstaller().install()
             switch hookInstall {
             case .installed(let count):
-                HubLog.app.notice("已自动装好 \(count, privacy: .public) 类 hook")
+                HubLog.app.info("已自动装好 \(count) 类 hook")
             case .failed(let reason):
-                HubLog.app.error("hook 自动安装失败：\(reason, privacy: .public)")
+                HubLog.app.error("hook 自动安装失败：\(reason)")
             case .alreadyCorrect:
                 break
             }
@@ -253,9 +253,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let sessionCount = store.sessions.count
         let projectCount = projects.projects.count
         let source = projects.sourceURL?.path ?? "找不到 projects.yaml"
-        HubLog.app.notice("""
-        已就绪 —— \(sessionCount, privacy: .public) 个会话，\
-        \(projectCount, privacy: .public) 个项目（\(source, privacy: .public)）
+        HubLog.app.info("""
+        已就绪 —— \(sessionCount) 个会话，\
+        \(projectCount) 个项目（\(source)）
         """)
     }
 
@@ -271,11 +271,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let summary = nudge.findings
             .map { "\($0.reason.symbol)\($0.reason.shortLabel):\($0.sessionId.prefix(8))" }
             .joined(separator: " ")
-        HubLog.island.notice("""
-        滞留提醒 第 \(nudge.round, privacy: .public) 轮\
-        \(nudge.sound ? " 有声" : "", privacy: .public)\
-        \(nudge.renotify ? " 重发通知" : "", privacy: .public) —— \
-        \(summary, privacy: .public)
+        HubLog.island.info("""
+        滞留提醒 第 \(nudge.round) 轮\
+        \(nudge.sound ? " 有声" : "")\
+        \(nudge.renotify ? " 重发通知" : "") —— \
+        \(summary)
         """)
 
         guard let top = nudge.findings.first else { return }

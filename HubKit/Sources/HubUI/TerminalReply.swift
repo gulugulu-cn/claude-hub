@@ -313,10 +313,10 @@ public struct TerminalReply {
     /// 护栏⑤。和审批日志放在一起 —— 两者是同一类东西：
     /// "Vibe Foreman 替我做了什么不可逆的事"。
     nonisolated static func log(text: String, sessionId: String, target: String) {
-        HubLog.jump.notice(
+        HubLog.jump.info(
             """
-            岛上应答已发送 —— 会话 \(sessionId, privacy: .public) \
-            目标 \(target, privacy: .public) 内容 \(text, privacy: .public)
+            岛上应答已发送 —— 会话 \(sessionId) \
+            目标 \(target) 内容 \(text)
             """
         )
 

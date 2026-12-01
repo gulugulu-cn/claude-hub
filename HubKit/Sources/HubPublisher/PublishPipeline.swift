@@ -93,6 +93,40 @@ enum SourceExporter {
         return "导出源码失败：\(detail ?? termination.spawnError ?? "退出码 \(termination.status)")"
     }
 
+    /// 和上一个标签比改了哪些文件。
+    ///
+    /// 沙盒里没有 .git，AI 自己算不出「这次改没改前端」，只能写进 blockers 等人回答 ——
+    /// 每次发布都卡一次。App 在沙盒外算好交给它。没有更早的标签就返回 nil。
+    static func changes(repository: String, commit: String, limit: Int = 300) -> ChangeSummary? {
+        guard commit.count >= 7, commit.allSatisfy(\.isHexDigit) else { return nil }
+        // `<commit>^` 起找：本次提交自己就带标签时，要比的是再往前那一个。
+        guard let previous = git(repository, ["describe", "--tags", "--abbrev=0", commit + "^"])?
+            .trimmingCharacters(in: .whitespacesAndNewlines), !previous.isEmpty,
+              let diff = git(repository, ["diff", "--name-only", "--no-renames", previous, commit])
+        else { return nil }
+        let files = diff.split(separator: "\n").map(String.init).filter { !$0.isEmpty }
+        return ChangeSummary(previousTag: previous, files: files, limit: limit)
+    }
+
+    private static func git(_ repository: String, _ arguments: [String]) -> String? {
+        let output = OutputCollector()
+        let spec = StreamingProcess.Spec(
+            executable: "/usr/bin/git",
+            arguments: ["-C", repository] + arguments,
+            environment: [
+                "PATH": "/usr/bin:/bin",
+                "GIT_CONFIG_GLOBAL": "/dev/null",
+                "GIT_CONFIG_NOSYSTEM": "1",
+                "LANG": "C",
+            ],
+            timeout: 30
+        )
+        let termination = StreamingProcess(spec) { stream, data in
+            if stream == .stdout { output.append(data) }
+        }.run()
+        return termination.succeeded ? output.text : nil
+    }
+
     /// `git archive` 带不出来的东西。不提醒的话构建会莫名其妙缺文件。
     static func warnings(inWorkspace workspace: String) -> [String] {
         var warnings: [String] = []
@@ -104,6 +138,38 @@ enum SourceExporter {
             warnings.append("项目用了 Git LFS，导出的源码里只有指针文件")
         }
         return warnings
+    }
+}
+
+/// 本次提交和上一个标签之间改了哪些文件，给计划阶段的 AI 判断这次要发哪几块。
+struct ChangeSummary: Equatable, Sendable {
+    var previousTag: String
+    var files: [String]
+    /// 文件太多时只列前这么多个，顶层目录的计数总是全的。
+    var limit: Int
+
+    /// 按顶层目录计数：`server 12、web 3`。一眼看出前后端各改没改。
+    var byTopDirectory: [(String, Int)] {
+        var counts: [String: Int] = [:]
+        for file in files {
+            let top = file.split(separator: "/", maxSplits: 1).count > 1
+                ? String(file.split(separator: "/")[0]) : "（根目录）"
+            counts[top, default: 0] += 1
+        }
+        return counts.sorted { $0.value != $1.value ? $0.value > $1.value : $0.key < $1.key }
+    }
+
+    var promptText: String {
+        if files.isEmpty { return "和上一个标签 \(previousTag) 相比没有文件改动。" }
+        let tops = byTopDirectory.map { "\($0.0) \($0.1) 个" }.joined(separator: "、")
+        var lines = files.prefix(limit).map { "- \($0)" }
+        if files.count > limit { lines.append("- ……另有 \(files.count - limit) 个文件没列出") }
+        return """
+        和上一个标签 \(previousTag) 相比改了 \(files.count) 个文件（App 在沙盒外用 git diff 算的，可信）。按顶层目录：\(tops)。
+        <changes since="\(previousTag)">
+        \(lines.joined(separator: "\n"))
+        </changes>
+        """
     }
 }
 

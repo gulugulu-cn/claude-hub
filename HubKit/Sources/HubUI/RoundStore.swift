@@ -179,7 +179,7 @@ public final class RoundStore {
             .appendingPathExtension("broken-\(Int(Date().timeIntervalSince1970))")
         try? FileManager.default.moveItem(at: url, to: rescued)
         HubLog.app.error("""
-        轮次日志解不出来，已保留为 \(rescued.lastPathComponent, privacy: .public)
+        轮次日志解不出来，已保留为 \(rescued.lastPathComponent)
         """)
     }
 
@@ -202,7 +202,7 @@ public final class RoundStore {
                     .appendingPathExtension("broken-\(Int(Date().timeIntervalSince1970))")
                 try? FileManager.default.moveItem(at: file, to: rescued)
                 HubLog.app.error("""
-                启动时有轮次日志解不出来，已保留为 \(rescued.lastPathComponent, privacy: .public)
+                启动时有轮次日志解不出来，已保留为 \(rescued.lastPathComponent)
                 """)
                 continue
             }

@@ -125,7 +125,7 @@ public final class HookCoordinator {
 
         switch dedup.begin(key, waitForDecision: event.kind == .preToolUse) {
         case .duplicate(let decision):
-            HubLog.ipc.notice("去重：\(event.kind.rawValue, privacy: .public) 重复事件")
+            HubLog.ipc.info("去重：\(event.kind.rawValue) 重复事件")
             return decision ?? .allow
         case .first:
             let decision = dispatch(event)
@@ -226,7 +226,7 @@ public final class HookCoordinator {
         // 被拦下来的这一轮不是"收工"，别发完成通知 —— Claude 马上还要再跑一轮，
         // 现在弹「✅ 完成了」是在骗用户。
         guard decision.verdict != .deny else {
-            HubLog.app.notice("验收守望：拦下 \(title, privacy: .public) 的收工，要求逐条核对")
+            HubLog.app.info("验收守望：拦下 \(title) 的收工，要求逐条核对")
             return decision
         }
 
@@ -353,7 +353,7 @@ public final class HookCoordinator {
               let claims = Self.parseClaims(message), !claims.isEmpty
         else { return }
         acceptance.applyClaims(claims, in: projectPath)
-        HubLog.app.notice("验收守望：收下 \(claims.count, privacy: .public) 条自查回答")
+        HubLog.app.info("验收守望：收下 \(claims.count) 条自查回答")
         scheduleAudit(projectPath: projectPath, sessionId: event.sessionId)
     }
 
@@ -408,9 +408,9 @@ public final class HookCoordinator {
                     in: projectPath
                 )
                 let disputed = results.filter { !$0.confirmed }.count
-                HubLog.app.notice("""
-                验收复核：\(results.count, privacy: .public) 条，\
-                存疑 \(disputed, privacy: .public) 条
+                HubLog.app.info("""
+                验收复核：\(results.count) 条，\
+                存疑 \(disputed) 条
                 """)
             }
         }
@@ -672,8 +672,8 @@ public final class HookCoordinator {
                     },
                     into: projectPath
                 )
-                HubLog.app.notice(
-                    "验收清单：\(projectPath, privacy: .public) 新增 \(points.count, privacy: .public) 条"
+                HubLog.app.info(
+                    "验收清单：\(projectPath) 新增 \(points.count) 条"
                 )
             }
         }
@@ -807,7 +807,7 @@ public final class HookCoordinator {
             HubLog.ipc.error("审批桥接超时，按拒绝处理")
             return HookDecision(verdict: .deny, reason: "Vibe Foreman 审批超时")
         }
-        HubLog.ipc.notice("用户决策：\(result.verdict.rawValue, privacy: .public)")
+        HubLog.ipc.info("用户决策：\(result.verdict.rawValue)")
         return result
     }
 
@@ -861,7 +861,7 @@ public final class HookCoordinator {
             HubLog.ipc.error("交互卡桥接超时，交还终端处理")
             return .allow
         }
-        HubLog.ipc.notice("交互作答：\(result.verdict.rawValue, privacy: .public)")
+        HubLog.ipc.info("交互作答：\(result.verdict.rawValue)")
         return result
     }
 

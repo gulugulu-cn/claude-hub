@@ -163,3 +163,28 @@
 ## 需要用户准备
 - 发布专用的 Anthropic 和 OpenAI API Key（建议设限额），M1 开始需要。
 - 一台测试服务器和专用 deploy key，M4 需要。
+
+## 修订 2026-11-20：接入 server-maintenance，接上「上线」
+
+**动机**：以前的部署都在 `~/Documents/code/server-maintenance`：`skills/deploy-*` 是部署手册，`servers.yaml` 是服务器清单，`memory/{alias}.md` 是每台服务器的知识库和 `## 操作历史`。发布器之前完全没用到这些，车间的「打包」「上线」两列一直空着。
+
+**部署手册（skills）**
+- 每个项目可以勾选 skill，存在 `ProjectPublishConfig.skills`。
+- 每次发布时由 `SkillCatalog.snapshot` 把原文冻结下来，写进 `input/skills/`（AI 只读），同时拼进计划提示词，并把 sha256 记进 `record.json`。
+- 沙盒仍然读不到 `~/.claude/skills`，所以可复现这一点不变。
+- 提示词要求 AI 把手册改写成「上传产物」式的部署步骤，手册里 `git pull` 或在服务器上编译的写法要在 risks 里说明。
+
+**server-maintenance**（`ServerMaintenance`，除回写外都是只读）
+- 「服务器」页一键导入：`servers.yaml` 提供别名和角色（tags 含 production 的设为生产机），`ssh -G` 提供地址、用户、端口和 key。跳板机暂不支持。
+- 项目表单从 memory 的表格或目录树推荐目标和目录，点「采用」后才写进配置。
+- 目标服务器的 memory 全文和这个项目的操作历史进计划提示词，并在表单里显示「上次怎么部署的」。
+- 上线结束后，往 `memory/{alias}.md` 的操作历史表追加一行，不提交。
+
+**上线**（`DeployRunner` + `PublishSession`）。和上文第 4 节不同：**AI 不参与上线**。
+- App 用私有 agent、固定指纹和单一 key 连目标机，流程：
+  1. 用 scp 把产物传到 `<部署目录>/.vf-upload/<runID>/`，并逐个核对 sha256。这个路径在出计划时就写进提示词。
+  2. 逐条执行计划里的 `deploy` 命令，每条用 `ssh -- <command>`，原文和人看到的一致。
+  3. 用 curl 做健康检查。
+- 确认规则：生产机每一步都要人确认；非生产机只有命中 `DeployRules.dangerousPatterns` 的命令要确认。
+- 失败即停。`rollback` 步骤只在人点了以后才执行，而且只能执行一次。
+- 因此不需要 hubssh 和 askpass。代价是：步骤失败后 AI 不能现场修复，只能交给人处理。

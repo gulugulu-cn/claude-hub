@@ -65,6 +65,39 @@ final class PublishSourceTests: XCTestCase {
     override func setUpWithError() throws { fixture = try GitFixture() }
     override func tearDown() { fixture.remove() }
 
+    /// 沙盒里没有 .git，「这次改没改前端」只能靠 App 在外面算好告诉 AI。
+    func testChangesSincePreviousTag() throws {
+        let work = try fixture.makeRepository()
+        try fixture.git(work, "tag", "-a", "v1", "-m", "v1")
+        for dir in ["server", "web/src"] {
+            try FileManager.default.createDirectory(atPath: work + "/" + dir, withIntermediateDirectories: true)
+        }
+        try fixture.write("a", to: "server/a.go", in: work)
+        try fixture.write("b", to: "server/b.go", in: work)
+        try fixture.write("c", to: "web/src/c.vue", in: work)
+        try fixture.git(work, "add", ".")
+        try fixture.git(work, "commit", "-m", "two")
+        // 本次提交自己带着标签，比的应该是再往前那个 v1。
+        try fixture.git(work, "tag", "-a", "v2", "-m", "v2")
+        let commit = try fixture.git(work, "rev-parse", "HEAD")
+
+        let changes = try XCTUnwrap(SourceExporter.changes(repository: work, commit: commit))
+        XCTAssertEqual(changes.previousTag, "v1")
+        XCTAssertEqual(changes.files.sorted(), ["server/a.go", "server/b.go", "web/src/c.vue"])
+        XCTAssertEqual(changes.byTopDirectory.map(\.0), ["server", "web"])
+        XCTAssertTrue(changes.promptText.contains("server 2 个、web 1 个"))
+
+        let clipped = ChangeSummary(previousTag: "v1", files: changes.files, limit: 1)
+        XCTAssertTrue(clipped.promptText.contains("另有 2 个文件没列出"))
+    }
+
+    func testNoChangesWithoutEarlierTag() throws {
+        let work = try fixture.makeRepository()
+        let commit = try fixture.git(work, "rev-parse", "HEAD")
+        XCTAssertNil(SourceExporter.changes(repository: work, commit: commit))
+        XCTAssertNil(SourceExporter.changes(repository: work, commit: "--help"))
+    }
+
     /// **worktree 要并到主仓库下面**，不然列表里同一个项目占好几行，配置也要配好几遍。
     func testWorktreesAreGroupedUnderMainRepository() throws {
         let main = try fixture.makeRepository()
@@ -374,6 +407,58 @@ final class PublishSessionTests: XCTestCase {
         let deadline = Date().addingTimeInterval(seconds)
         while Date() < deadline, !condition() { try await Task.sleep(for: .milliseconds(50)) }
         XCTAssertTrue(condition(), "等待超时：\(what)，当前 \(session.stage)，日志 \(session.log.suffix(4).map(\.text))")
+    }
+
+    nonisolated private static func deployablePlan(deploy: [PublishPlan.Step]) -> String {
+        let plan = PublishPlan(
+            summary: "一键", build: [.init(title: "复制", command: "cp hello.txt ../out/dist/")],
+            artifacts: ["dist/hello.txt"], deploy: deploy,
+            rollback: [.init(title: "还原", command: "mv bak app")]
+        )
+        return "```json\n" + String(decoding: try! JSONEncoder().encode(plan), as: UTF8.self) + "\n```"
+    }
+
+    private var fakeTarget: DeployTarget {
+        DeployTarget(
+            server: PublishServer(name: "kr", host: "10.0.0.8", user: "ubuntu", role: .production),
+            identity: SSHIdentity(name: "k", publicKey: "ssh-ed25519 AAAA", fingerprint: "f", keyType: "ed25519"),
+            secret: SSHIdentitySecret(privateKey: "", passphrase: nil),
+            remotePath: "/srv/app", healthCheckURL: ""
+        )
+    }
+
+    /// 一键发布：计划自检通过就不等人，自己打包、接着上线。这里连不上服务器，停在「没上线，线上没动」。
+    func testOneClickRunsThroughWithoutApproval() async throws {
+        try writeResult("plan.jsonl", text: Self.deployablePlan(deploy: [
+            .init(title: "换文件", command: "mv new app", phase: .switch),
+            .init(title: "检查", command: "curl -m 10 localhost", phase: .verify),
+        ]))
+        struct Unreachable: Error {}
+        session.connector = { _ in throw Unreachable() }
+        var oneClick = try request()
+        oneClick.autoDeployTo = fakeTarget
+        session.start(oneClick)
+        try await wait("自动打包并尝试上线", seconds: 60) {
+            if case .deployFailed = self.session.stage { return true }
+            return false
+        }
+        XCTAssertTrue(session.holds.isEmpty)
+        XCTAssertFalse(session.artifacts.isEmpty, "没人点确认也打好了包")
+        guard case .deployFailed(let failure) = session.stage else { return }
+        XCTAssertEqual(failure.live, .untouched)
+    }
+
+    /// 计划要在服务器上编译：自检拦下，停在计划等人看，什么都不执行。
+    func testOneClickHoldsSuspiciousPlan() async throws {
+        try writeResult("plan.jsonl", text: Self.deployablePlan(deploy: [
+            .init(title: "重建", command: "docker compose up -d --build", phase: .switch),
+        ]))
+        var oneClick = try request()
+        oneClick.autoDeployTo = fakeTarget
+        session.start(oneClick)
+        try await wait("停在计划") { self.session.stage == .awaitingApproval }
+        XCTAssertTrue(session.holds.contains { $0.contains("在服务器上编译") }, "\(session.holds)")
+        XCTAssertTrue(session.artifacts.isEmpty, "停下来时不能打包")
     }
 
     func testPlanThenBuildProducesHashedArtifacts() async throws {

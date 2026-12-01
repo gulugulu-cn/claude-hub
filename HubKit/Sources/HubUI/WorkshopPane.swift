@@ -14,6 +14,15 @@ struct WorkshopLane: Identifiable {
     var artifactCount = 0
     var hasPublishConfig = false
     var target: PublishServer?
+    /// 磁盘上最近一次发布的结论。App 重启后打包、上线两列靠它，不至于一律「还没打包」。
+    var lastRun: PublishRunSummary?
+
+    var isDeploying: Bool {
+        switch stage {
+        case .deploying, .rollingBack: return true
+        default: return false
+        }
+    }
 
     var id: String { repo.id }
 }
@@ -58,6 +67,10 @@ enum WorkshopModel {
         var score = lane.sessions.filter { $0.status == .waiting }.count * 1000
         if lane.stage == .awaitingApproval { score += 800 }
         if case .failed = lane.stage { score += 600 }
+        if case .deployFailed(let failure) = lane.stage {
+            // 线上处在中间状态的排最前；线上没动的只是没发成，不算急。
+            score += failure.live == .rollbackFailed || failure.live == .touchedNoRollback ? 950 : 700
+        }
         if lane.stage.isRunning { score += 500 }
         score += lane.acceptance.disputed * 100 + lane.acceptance.claimed * 50
         score += lane.sessions.filter { $0.status == .busy || $0.status == .shell }.count * 10
@@ -118,6 +131,8 @@ struct WorkshopPane: View {
             lane.acceptance = WorkshopModel.summary(of: items)
             lane.stage = publisher.sessions[repo.id]?.stage ?? .idle
             lane.artifactCount = publisher.sessions[repo.id]?.artifacts.count ?? 0
+            lane.lastRun = repo.checkouts.compactMap { publisher.lastRuns[$0.project.name] }
+                .max { ($0.startedAt ?? .distantPast) < ($1.startedAt ?? .distantPast) }
             if let config = publisher.projectConfigs[repo.id] {
                 lane.hasPublishConfig = true
                 lane.target = publisher.servers.first { $0.id == config.targetServerID }
@@ -164,7 +179,10 @@ struct WorkshopPane: View {
             }
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { paneWidth = $0 }
-        .onAppear { repos = RepoGrouping.group(projects.projects) }
+        .onAppear {
+            repos = RepoGrouping.group(projects.projects)
+            publisher.refreshLastRuns()
+        }
         .onChange(of: projects.projects) { _, new in repos = RepoGrouping.group(new) }
     }
 
@@ -192,14 +210,14 @@ struct WorkshopPane: View {
         let counts = [
             lanes.reduce(0) { $0 + $1.sessions.count },
             lanes.filter { $0.acceptance.total > 0 && !$0.acceptance.allPassed }.count,
-            lanes.filter { $0.stage != .idle }.count,
-            lanes.filter { $0.target != nil }.count,
+            lanes.filter { $0.stage != .idle && !$0.isDeploying && $0.stage != .deployed }.count,
+            lanes.filter { $0.isDeploying || $0.stage == .deployed }.count,
         ]
         let hot = [
             lanes.contains { $0.sessions.contains { $0.status == .busy || $0.status == .shell } },
             lanes.contains { $0.acceptance.claimed > 0 || $0.acceptance.disputed > 0 },
-            lanes.contains { $0.stage.isRunning || $0.stage == .awaitingApproval },
-            false,
+            lanes.contains { ($0.stage.isRunning && !$0.isDeploying) || $0.stage == .awaitingApproval },
+            lanes.contains { $0.isDeploying },
         ]
         return HStack(spacing: 0) {
             Color.clear.frame(width: Self.nameWidth, height: 1)
@@ -367,18 +385,22 @@ struct WorkshopPane: View {
     private func buildCell(_ lane: WorkshopLane) -> some View {
         switch lane.stage {
         case .idle:
-            if lane.acceptance.allPassed {
+            if let last = lane.lastRun, last.built {
+                figure(PixelBox(color: IslandTheme.shell.opacity(0.6)), "上次打包 \(Self.day(last.startedAt))", String(last.commit.prefix(7)))
+            } else if lane.acceptance.allPassed {
                 line("可以打包了", color: IslandTheme.busy)
             } else {
                 dim("还没打包")
             }
+        case .merging:
+            figure(PixelBox(color: IslandTheme.busy), "合并 PR", nil)
         case .exporting, .planning:
             figure(PixelBox(color: IslandTheme.busy), "AI 在写计划", "只读，不执行命令")
         case .awaitingApproval:
-            figure(PixelBox(color: IslandTheme.waiting), "等你确认", "确认后才打包")
+            figure(PixelBox(color: IslandTheme.waiting), "等你看一眼", "计划停下来了")
         case .building:
             figure(PixelBox(color: IslandTheme.busy), "打包中", "沙盒里在构建")
-        case .succeeded:
+        case .succeeded, .tagging, .deploying, .rollingBack, .deployed, .deployFailed:
             figure(PixelBox(color: IslandTheme.shell), "产物 \(lane.artifactCount) 个", "校验值已算好")
         case .failed:
             figure(PixelBox(color: IslandTheme.danger), "没有成功", "点开看原因")
@@ -389,7 +411,49 @@ struct WorkshopPane: View {
 
     @ViewBuilder
     private func shipCell(_ lane: WorkshopLane) -> some View {
-        if let server = lane.target {
+        switch lane.stage {
+        case .deploying(let index):
+            figure(PixelServer(light: IslandTheme.busy, blinking: true, pixel: 2), "上线中",
+                   index < 0 ? "传产物" : "第 \(index + 1) 步")
+        case .rollingBack:
+            figure(PixelServer(light: IslandTheme.danger, blinking: true, pixel: 2), "回滚中", nil)
+        case .deployed:
+            figure(PixelServer(light: IslandTheme.shell, blinking: false, pixel: 2), "已上线", lane.target?.name)
+        case .deployFailed(let failure):
+            switch failure.live {
+            case .untouched:
+                figure(PixelServer(light: IslandTheme.waiting, blinking: false, pixel: 2), "没有上线", "线上没动",
+                       detailColor: IslandTheme.waiting)
+            case .rolledBack:
+                figure(PixelServer(light: IslandTheme.waiting, blinking: false, pixel: 2), "已自动回滚", "线上是原版本",
+                       detailColor: IslandTheme.waiting)
+            case .rollbackFailed, .touchedNoRollback:
+                figure(PixelServer(light: IslandTheme.danger, blinking: true, pixel: 2), "线上需要人看", "点开看原因",
+                       detailColor: IslandTheme.danger)
+            }
+        default:
+            restingShipCell(lane)
+        }
+    }
+
+    static func day(_ date: Date?) -> String {
+        guard let date else { return "" }
+        let formatter = DateFormatter()
+        formatter.dateFormat = "MM-dd"
+        return formatter.string(from: date)
+    }
+
+    @ViewBuilder
+    private func restingShipCell(_ lane: WorkshopLane) -> some View {
+        if lane.stage == .idle, let last = lane.lastRun, let result = last.deployResult {
+            figure(
+                PixelServer(light: last.deployed ? IslandTheme.shell : IslandTheme.danger, blinking: false, pixel: 2),
+                "上次上线 \(Self.day(last.deployedAt)) \(last.deployed ? "成功" : "失败")",
+                last.deployServer,
+                detailColor: last.deployed ? nil : IslandTheme.danger
+            )
+            .help(result)
+        } else if let server = lane.target {
             let light = ServerLight(publisher: publisher, server: server)
             figure(
                 PixelServer(light: light.color, blinking: light.blinking, pixel: 2),
