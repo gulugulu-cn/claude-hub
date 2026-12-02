@@ -133,6 +133,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         projects.load()
         projects.startGitPolling()
+        // 必须在 start() 之前接上：第一轮刷新就要套别名，
+        // 晚接一步，岛一出来会先闪一下 Claude 起的原名。
+        // 演示模式不落盘，理由同 acceptance。
+        store.prefs = SessionPrefsStore(url: DemoFixtures.isEnabled ? nil : SessionPrefsStore.defaultURL)
         store.start()
 
         // 启动时对一次账：补上上次崩溃/强退时漏掉的删除。

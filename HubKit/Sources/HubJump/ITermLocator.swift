@@ -15,6 +15,13 @@ public struct ITermSession: Hashable, Sendable {
     public let jobPid: pid_t
     /// tab 标题。仅用于诊断输出，**不参与匹配** —— 它每轮都在变。
     public let name: String
+    /// 用户在 iTerm 里**手动**给这个 tab 起的标题（变量 `tab.titleOverride`），没改过是空串。
+    ///
+    /// 和 `name` 不是一回事：`name` 是 session 名，Claude 会话里就是它的 `ai-title`
+    /// 加状态符号和 ` (claude)`；用户在 tab 上改了名之后，iTerm 标签栏显示的是这个，
+    /// `name` 却一字不变。2026-12-02 本机 19 个 tab 里 15 个改过名 ——
+    /// 只读 `name`，岛上的会话名就和用户眼前的标签栏对不上。
+    public var titleOverride: String = ""
 }
 
 /// 通过 AppleScript 枚举与操作 iTerm2。
@@ -40,12 +47,16 @@ public struct ITermLocator: Sendable {
                 repeat with t in tabs of w
                     repeat with s in sessions of t
                         set jp to "0"
+                        set tt to ""
                         try
                             tell s to set jp to (get variable named "jobPid") as text
                         end try
+                        try
+                            tell s to set tt to (get variable named "tab.titleOverride") as text
+                        end try
                         set out to out & (id of w) & "\(Self.fieldSep)" & (id of s) ¬
                             & "\(Self.fieldSep)" & jp & "\(Self.fieldSep)" & (name of s) ¬
-                            & "\(Self.rowSep)"
+                            & "\(Self.fieldSep)" & tt & "\(Self.rowSep)"
                     end repeat
                 end repeat
             end repeat
@@ -67,7 +78,10 @@ public struct ITermLocator: Sendable {
                 sessionUUID: fields[1],
                 windowId: fields[0],
                 jobPid: pid,
-                name: fields[3]
+                name: fields[3],
+                // 实测有的标题带着尾随换行（"政策信号回溯台账\n"），必须修掉。
+                titleOverride: fields.count >= 5
+                    ? fields[4].trimmingCharacters(in: .whitespacesAndNewlines) : ""
             )
         }
     }

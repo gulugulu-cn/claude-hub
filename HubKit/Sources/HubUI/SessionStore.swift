@@ -60,6 +60,59 @@ public final class SessionStore {
     /// sessionId → 这一轮 busy 是什么时候开始的。只在观测期间有值。
     private var workStartedAt: [String: Date] = [:]
 
+    /// 用户起的别名和隐藏名单。nil = 不启用（测试里大多数用例不关心它）。
+    ///
+    /// 改了别名要立刻 `refresh()` 一次：`sessions` 里的名字是刷新时套上去的，
+    /// 不刷新的话要等下一轮轮询（空闲时 5 秒）才变，用户会以为没改成。
+    public var prefs: SessionPrefsStore?
+
+    /// sessionId → 套别名之前的名字（有 `ai-title` 就是它，没有才是 `name`）。
+    ///
+    /// `sessions` 里的 `name` 已经是别名了，原名只剩这里有：
+    /// 菜单上的「恢复原名」要告诉用户会恢复成什么，不然那是一次盲操作。
+    public private(set) var originalNames: [String: String] = [:]
+
+    /// sessionId → Claude 起的会话标题（transcript 里最后一条 `ai-title`），
+    /// 也就是 iTerm 标签上显示的那个。为什么用它见 `TranscriptReader.aiTitle`。
+    ///
+    /// 名字的优先级：**用户别名 > ai-title > sessions 文件里的 name**。
+    /// 别名排最前：用户亲手起的名字不能被自动的东西盖掉。
+    private var aiTitles: [String: String] = [:]
+    /// sessionId → 用户在 iTerm 里手动给 tab 起的标题（`tab.titleOverride`）。
+    ///
+    /// 优先级在 ai-title 之上：iTerm 标签栏上显示的就是它，用户要的是"和标签栏一致"。
+    /// 跟着终端定位一起解析（展开岛时，12 秒节流）—— 那个 AppleScript 本来就在跑，
+    /// 不为它另开轮询（ITermLocator 注释：不要放进轮询循环）。
+    private var iTermTitles: [String: String] = [:]
+    /// sessionId → 上次读标题时的 transcript 位置和大小。大小没变就不再读 ——
+    /// 空闲会话的 transcript 几分钟都不动，没必要每几秒读一遍尾巴。
+    private var titleCache: [String: TitleCacheEntry] = [:]
+    /// nil = 不读标题（演示模式：合成会话没有 transcript）。
+    private let titleReader: TranscriptReader?
+    private var resolvingTitles = false
+    private var lastTitleResolve: Date = .distantPast
+
+    /// 岛上列表该显示的会话。隐藏的不在里面，**除非它在等你**。
+    ///
+    /// 只有岛的会话列表和小人用它。`sessions` 本身保持完整 ——
+    /// 回收器、滞留提醒、通知、项目行上的"在跑"都必须看见被藏的会话，
+    /// 藏起来不等于它不存在。
+    public var visibleSessions: [AgentSession] {
+        guard let hidden = prefs?.hidden, !hidden.isEmpty else { return sessions }
+        return sessions.filter { SessionPrefsStore.isVisible($0, hidden: hidden) }
+    }
+
+    /// 被藏起来、此刻也没冒出来的会话数。列表底部「已隐藏 N 个」用它。
+    public var hiddenCount: Int { sessions.count - visibleSessions.count }
+
+    /// 刚从磁盘重读一遍：这个会话现在还在跑、而且还是同一个 PID 吗。
+    ///
+    /// 「结束会话」动手前用。界面上的快照可能是几秒前的 ——
+    /// 那几秒里会话可能已经退出、PID 可能已经给了别的进程。
+    public func liveSession(_ sessionId: String) -> AgentSession? {
+        reader.readAll().first { $0.sessionId == sessionId }
+    }
+
     private let reader: ClaudeSessionReader
     private let jumpEngine: JumpEngine
     private var timer: Timer?
@@ -72,10 +125,12 @@ public final class SessionStore {
 
     public init(
         reader: ClaudeSessionReader = ClaudeSessionReader(),
-        jumpEngine: JumpEngine = JumpEngine()
+        jumpEngine: JumpEngine = JumpEngine(),
+        titleReader: TranscriptReader? = TranscriptReader()
     ) {
         self.reader = reader
         self.jumpEngine = jumpEngine
+        self.titleReader = titleReader
     }
 
     // MARK: - 派生数据
@@ -107,6 +162,9 @@ public final class SessionStore {
 
     public func start() {
         refresh()
+        // 启动时先定位一次终端，顺带拿到 iTerm 手动标题。否则在第一次展开岛之前，
+        // 通知和悬停条上的名字都还是 ai-title，和标签栏对不上。只这一次，不进轮询。
+        resolveTerminalLabels(force: true)
         scheduleNext()
     }
 
@@ -129,8 +187,29 @@ public final class SessionStore {
 
     public func refresh() {
         let fresh = reader.readAll()
-        let sorted = Self.sort(fresh)
-        observeWorkDurations(sorted)
+        let raw = Self.sort(fresh)
+        observeWorkDurations(raw)
+
+        // 依次套 ai-title、iTerm 手动标题、别名 —— 后套的覆盖先套的，
+        // 即优先级 别名 > iTerm 手动标题 > ai-title > name。
+        // 用的是上一轮后台读到的缓存；新读到的标题由 resolveTitles 回来后再刷一次。
+        let titled = SessionPrefsStore.applyAliases(
+            iTermTitles, to: SessionPrefsStore.applyAliases(aiTitles, to: raw)
+        )
+
+        let names = Dictionary(
+            titled.compactMap { s in s.name.map { (s.sessionId, $0) } },
+            uniquingKeysWith: { a, _ in a }
+        )
+        if names != originalNames { originalNames = names }
+
+        if let prefs {
+            // 亲眼看着退出的会话，从隐藏名单里划掉（口径见 forgetHidden）。
+            let departed = Set(sessions.map(\.sessionId)).subtracting(raw.map(\.sessionId))
+            if !departed.isEmpty { prefs.forgetHidden(departed: departed) }
+        }
+
+        let sorted = SessionPrefsStore.applyAliases(prefs?.aliases ?? [:], to: titled)
         // 只在真的变了时才赋值：@Observable 的写入会触发 SwiftUI 重绘，
         // 每秒无脑重绘 9 行列表是没必要的开销。
         if sorted != sessions {
@@ -138,6 +217,76 @@ public final class SessionStore {
         }
         lastRefresh = Date()
         resolveDetached()
+        resolveTitles(for: raw)
+    }
+
+    // MARK: - 会话标题
+
+    struct TitleCacheEntry: Sendable, Equatable {
+        let path: String
+        let size: UInt64
+        let title: String?
+    }
+
+    /// 后台读各会话的 `ai-title`，读到新的就再刷一次列表。
+    ///
+    /// 3 秒节流：refresh 在有人等你时 1 秒一轮，标题没必要跟这么紧。
+    /// 回来后调 `refresh()` 不会形成死循环 —— 那一轮的 resolveTitles 会被节流挡住，
+    /// 而且只有标题真的变了才会再刷。
+    private func resolveTitles(for snapshot: [AgentSession]) {
+        guard let titleReader, !DemoFixtures.isEnabled else { return }
+        guard !resolvingTitles else { return }
+        guard Date().timeIntervalSince(lastTitleResolve) >= 3 else { return }
+        resolvingTitles = true
+        let cache = titleCache
+
+        Task.detached(priority: .utility) { [weak self] in
+            let updated = Self.readTitles(for: snapshot, cache: cache, reader: titleReader)
+            await MainActor.run {
+                guard let self else { return }
+                self.titleCache = updated
+                self.lastTitleResolve = Date()
+                self.resolvingTitles = false
+                let titles = updated.compactMapValues(\.title)
+                if titles != self.aiTitles {
+                    self.aiTitles = titles
+                    self.refresh()
+                }
+            }
+        }
+    }
+
+    /// 纯计算，跑在后台。只保留当前还在的会话 —— 缓存不能跟着历史会话无限涨。
+    ///
+    /// transcript 大小没变就沿用上次的结果，不重读。
+    /// 这一轮在尾部窗口里没找到标题（被一个超大工具结果撑开了）就**沿用旧标题**，
+    /// 不退回临时名 —— 否则名字会在两者之间来回跳。
+    nonisolated static func readTitles(
+        for sessions: [AgentSession],
+        cache: [String: TitleCacheEntry],
+        reader: TranscriptReader
+    ) -> [String: TitleCacheEntry] {
+        let fm = FileManager.default
+        var result: [String: TitleCacheEntry] = [:]
+        for session in sessions {
+            let previous = cache[session.sessionId]
+            let url: URL? = previous.flatMap { entry in
+                fm.fileExists(atPath: entry.path) ? URL(fileURLWithPath: entry.path) : nil
+            } ?? reader.locate(cwd: session.cwd, sessionId: session.sessionId)
+            guard let url,
+                  let size = (try? fm.attributesOfItem(atPath: url.path))?[.size] as? UInt64
+            else {
+                if let previous { result[session.sessionId] = previous }
+                continue
+            }
+            if let previous, previous.path == url.path, previous.size == size {
+                result[session.sessionId] = previous
+                continue
+            }
+            let title = reader.aiTitle(url: url) ?? previous?.title
+            result[session.sessionId] = TitleCacheEntry(path: url.path, size: size, title: title)
+        }
+        return result
     }
 
     /// 刷新「哪些会话已经没终端连着」。
@@ -289,12 +438,20 @@ public final class SessionStore {
 
         let snapshot = sessions
         Task.detached(priority: .utility) { [weak self] in
-            let labels = Self.computeTerminalLabels(for: snapshot)
+            let resolved = Self.computeTerminalLabels(for: snapshot)
             await MainActor.run {
                 guard let self else { return }
-                self.terminalLabels = labels
+                self.terminalLabels = resolved.labels
                 self.lastTerminalResolve = Date()
                 self.resolvingTerminals = false
+                let titles = Self.mergeTabTitles(
+                    previous: self.iTermTitles, resolved: resolved.tabTitles,
+                    alive: Set(snapshot.map(\.sessionId))
+                )
+                if titles != self.iTermTitles {
+                    self.iTermTitles = titles
+                    self.refresh()
+                }
             }
         }
     }
@@ -306,22 +463,29 @@ public final class SessionStore {
     /// `bg` 会话本来就不在任何终端里 —— 如实说，别编一个位置出来。
     nonisolated static func computeTerminalLabels(
         for sessions: [AgentSession]
-    ) -> [String: String] {
-        guard !sessions.isEmpty else { return [:] }
+    ) -> (labels: [String: String], tabTitles: [String: String?]) {
+        guard !sessions.isEmpty else { return ([:], [:]) }
 
         let tree = ProcessTree.snapshot()
         var labels: [String: String] = [:]
+        // 这一轮**绑上了 iTerm tab** 的会话 → 它的手动标题（nil = 没手动改过）。
+        // 没绑上的不出现在这里，见 mergeTabTitles。
+        var tabTitles: [String: String?] = [:]
 
         if ITermLocator.isRunning() {
             let terms = ITermLocator().snapshot()
             let bound = JumpEngine.bind(
                 itermSessions: terms, claudeSessions: sessions, tree: tree
             )
-            let nameByUUID = Dictionary(
-                terms.map { ($0.sessionUUID, $0.name) }, uniquingKeysWith: { a, _ in a }
+            let termByUUID = Dictionary(
+                terms.map { ($0.sessionUUID, $0) }, uniquingKeysWith: { a, _ in a }
             )
             for (sessionId, uuid) in bound {
-                let name = nameByUUID[uuid] ?? ""
+                let term = termByUUID[uuid]
+                let override = term?.titleOverride ?? ""
+                tabTitles[sessionId] = override.isEmpty ? .some(nil) : .some(override)
+                // 「终端」一栏也写用户在标签栏上看到的那个名字，照着它去找才找得到。
+                let name = override.isEmpty ? (term?.name ?? "") : override
                 labels[sessionId] = name.isEmpty ? "iTerm" : "iTerm · \(name)"
             }
         }
@@ -352,7 +516,26 @@ public final class SessionStore {
         for session in sessions where labels[session.sessionId] == nil {
             labels[session.sessionId] = session.kind == .bg ? "后台任务，不在终端里" : "未定位到终端"
         }
-        return labels
+        return (labels, tabTitles)
+    }
+
+    /// 合并这一轮读到的 iTerm 手动标题。
+    ///
+    /// - 绑上了 tab 的：以这一轮为准。手动标题被用户清掉了（nil）就去掉，回到 ai-title。
+    /// - 没绑上的：**沿用上一轮**。AppleScript 超时、没授权、jobPid 一时报 0 时
+    ///   这一轮什么都拿不到，那不代表用户把标题删了 —— 清掉的话名字会在
+    ///   「erp-admin：coupang」和临时名之间来回跳。
+    /// - 已经不在的会话：丢掉，别让字典跟着历史会话无限涨。
+    nonisolated static func mergeTabTitles(
+        previous: [String: String],
+        resolved: [String: String?],
+        alive: Set<String>
+    ) -> [String: String] {
+        var merged = previous.filter { alive.contains($0.key) }
+        for (sessionId, title) in resolved {
+            merged[sessionId] = title
+        }
+        return merged
     }
 
     // MARK: - 工作区 git
