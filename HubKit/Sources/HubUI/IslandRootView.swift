@@ -568,7 +568,8 @@ struct HoverContent: View {
     let onFocus: (AgentSession) -> Void
 
     private var sessions: [AgentSession] {
-        Array(store.sessions.prefix(IslandMetrics.hoverSpriteLimit))
+        // 被藏起来的会话不出小人 —— 藏了还在悬停条上站着，等于没藏。
+        Array(store.visibleSessions.prefix(IslandMetrics.hoverSpriteLimit))
     }
 
     private var hovered: AgentSession? {
@@ -841,9 +842,9 @@ struct ExpandedContent: View {
     var onPickStalled: (StallFinding) -> Void = { _ in }
 
     private var selected: AgentSession? {
-        store.sessions.first { $0.sessionId == model.selectedSessionId }
+        store.visibleSessions.first { $0.sessionId == model.selectedSessionId }
             ?? store.mostUrgent
-            ?? store.sessions.first
+            ?? store.visibleSessions.first
     }
 
     var body: some View {
@@ -881,7 +882,7 @@ struct ExpandedContent: View {
                     HStack(spacing: 5) {
                         Text(tab.rawValue)
                         Text(tab == .sessions
-                            ? "\(store.sessions.count)"
+                            ? "\(store.visibleSessions.count)"
                             : "\(projects.projects.count)")
                             .monospacedDigit()
                             .foregroundStyle(.white.opacity(selected ? 0.55 : 0.35))
@@ -930,7 +931,7 @@ struct ExpandedContent: View {
 
             ScrollView {
                 LazyVStack(spacing: 3) {
-                    ForEach(store.sessions) { session in
+                    ForEach(store.visibleSessions) { session in
                         SessionRowView(
                             session: session,
                             branch: store.workspaceGit[session.cwd]?.info.branch,
@@ -940,9 +941,11 @@ struct ExpandedContent: View {
                             // 点行 = 看详情。点行内的 ⇱ 按钮 = 直接跳转。
                             // 两个动作各有入口，不用"先选中再点第二下"。
                             onSelect: { model.selectedSessionId = session.sessionId },
-                            onJump: { onSelect(session) }
+                            onJump: { onSelect(session) },
+                            onMenu: { presentMenu(for: session) }
                         )
                     }
+                    if store.hiddenCount > 0 { hiddenFooter }
                 }
                 .padding(.vertical, 6)
                 .padding(.horizontal, 10)
@@ -951,12 +954,84 @@ struct ExpandedContent: View {
         }
     }
 
+    /// 列表底部的「已隐藏 N 个 · 全部显示」。
+    ///
+    /// 必须有一个看得见的回头路：只能藏不能找回的话，误点一次「隐藏」
+    /// 那个会话就只剩"等它停下来等你"这一种方式再出现。
+    private var hiddenFooter: some View {
+        Button {
+            store.prefs?.unhideAll()
+        } label: {
+            Text("已隐藏 \(store.hiddenCount) 个会话 · 全部显示")
+                .font(IslandTheme.label(11))
+                .foregroundStyle(.white.opacity(0.45))
+                .frame(maxWidth: .infinity)
+                .frame(height: 26)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .padding(.top, 4)
+    }
+
+    private func presentMenu(for session: AgentSession) {
+        let alias = store.prefs?.aliases[session.sessionId]
+        let original = store.originalNames[session.sessionId]
+        RowMenu.present(SessionMenu.items(
+            originalName: original,
+            hasAlias: alias != nil,
+            onRename: { rename(session, current: alias ?? original ?? "") },
+            onRestoreName: {
+                store.prefs?.clearAlias(for: session.sessionId)
+                store.refresh()
+            },
+            onHide: {
+                if model.selectedSessionId == session.sessionId { model.selectedSessionId = nil }
+                store.prefs?.hide(session.sessionId)
+            },
+            onEnd: { end(session) }
+        ))
+    }
+
+    /// 菜单项的回调在菜单收起之前触发；对话框是模态的，在那一刻弹会和
+    /// 菜单的事件循环叠在一起。推到下一轮主循环再弹。
+    private func rename(_ session: AgentSession, current: String) {
+        DispatchQueue.main.async {
+            guard let name = SessionDialogs.promptRename(current: current) else { return }
+            store.prefs?.setAlias(name, for: session.sessionId)
+            store.refresh()
+        }
+    }
+
+    private func end(_ session: AgentSession) {
+        DispatchQueue.main.async {
+            let name = session.name ?? session.fallbackProjectName
+            guard SessionDialogs.confirmEnd(
+                name: name, resumable: SessionTerminator.isResumable(session)
+            ) else { return }
+            switch SessionTerminator.terminate(session, store: store, closed: closedSessions) {
+            case .ended, .alreadyGone:
+                store.refresh()
+            case .pidMismatch:
+                SessionDialogs.inform(
+                    "没有结束「\(name)」",
+                    "这个 PID 现在对应的进程和会话对不上（可能已经退出、PID 被别的程序复用了），为了不误杀，没有动手。"
+                )
+                store.refresh()
+            case .failed(let code):
+                SessionDialogs.inform(
+                    "没能结束「\(name)」",
+                    "发送结束信号失败：\(String(cString: strerror(code)))。可以到它的终端里手动退出。"
+                )
+            }
+        }
+    }
+
     private var header: some View {
         HStack(spacing: 8) {
             Text("Vibe Foreman")
                 .font(IslandTheme.label(13, .semibold))
                 .foregroundStyle(.white)
-            Text("\(store.sessions.count) 会话")
+            Text("\(store.visibleSessions.count) 会话")
                 .font(IslandTheme.label(11))
                 .foregroundStyle(.white.opacity(0.5))
             Spacer()
@@ -1252,6 +1327,8 @@ struct SessionRowView: View {
     var stall: StallReason?
     var onSelect: () -> Void = {}
     var onJump: () -> Void = {}
+    /// 右键 / ctrl+左键：重命名、隐藏、结束。nil = 不挂菜单。
+    var onMenu: (() -> Void)?
 
     @State private var isHovered = false
 
@@ -1264,6 +1341,8 @@ struct SessionRowView: View {
             // 一行 580pt 宽，真正能点的只有左边那一小截文字。
             .background(rowBackground)
             .contentShape(Rectangle())
+            // 和项目行同一套：只认右键和 ctrl+左键，左键穿透给整行点击和行内按钮。
+            .overlay { if let onMenu { RightClickCatcher(onRightClick: onMenu) } }
             .onTapGesture(perform: onSelect)
             .onHover { isHovered = $0 }
     }

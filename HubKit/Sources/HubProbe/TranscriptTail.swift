@@ -115,6 +115,56 @@ public struct TranscriptReader: Sendable {
         return read(url: url)
     }
 
+    // MARK: - 会话标题
+
+    /// Claude 给这个会话起的标题（transcript 里最后一条 `ai-title`）。
+    ///
+    /// ## 为什么读它
+    ///
+    /// iTerm 标签上的标题就是它：Claude 用转义序列把 `ai-title` 设成终端标题，
+    /// iTerm 再在前面加状态符号（✳ / ◐）、后面加 ` (claude)`。
+    /// 2026-12-02 本机 19 个 iTerm 标签逐一对过，全部和各自最新一条 `ai-title` 相同。
+    /// 而 `sessions/<PID>.json` 的 `name` 多半是 `zhouxiuhang-5b` 这种临时名 ——
+    /// 岛上显示它，用户就得在两套名字之间人肉对照。
+    ///
+    /// 读源头而不是读 iTerm 的标签名：不依赖 AppleScript 授权和 iTerm 的标题格式，
+    /// 开在 tmux / VS Code 里的会话也有标题。
+    ///
+    /// ## 尾部窗口
+    ///
+    /// Claude 在对话过程中反复写这一行（实测一个会话写了 27 次），所以它几乎总在尾部：
+    /// 本机最大的三个 transcript（350–460 MB）里，最后一条离文件尾都在 20 KB 以内。
+    /// 窗口里没有就翻倍，到 `maxTailBytes` 为止 —— 找不到返回 nil，调用方沿用旧值。
+    public func aiTitle(url: URL) -> String? {
+        var window = tailBytes
+        while true {
+            guard let lines = Self.tailLines(of: url, bytes: window) else { return nil }
+            if let title = Self.lastAITitle(in: lines) { return title }
+            guard window < Self.maxTailBytes else { return nil }
+            window *= 2
+        }
+    }
+
+    /// 从后往前找第一条 `ai-title`。
+    ///
+    /// 先按字节过滤再解析 JSON：尾部窗口里大部分是几十 KB 的工具结果，
+    /// 逐行 `JSONSerialization` 一遍是白白浪费 —— 这个函数每隔几秒就要对
+    /// 每个在干活的会话跑一次。
+    static func lastAITitle(in lines: [Data]) -> String? {
+        let marker = Data("\"ai-title\"".utf8)
+        for line in lines.reversed() where line.range(of: marker) != nil {
+            guard let object = try? JSONSerialization.jsonObject(with: line),
+                  let entry = object as? [String: Any],
+                  entry["type"] as? String == "ai-title",
+                  let title = (entry["aiTitle"] as? String)?
+                      .trimmingCharacters(in: .whitespacesAndNewlines),
+                  !title.isEmpty
+            else { continue }
+            return title
+        }
+        return nil
+    }
+
     public func read(url: URL) -> TranscriptTail? {
         var window = tailBytes
         while true {
