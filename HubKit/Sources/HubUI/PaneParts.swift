@@ -46,13 +46,16 @@ struct SidebarStatus: View {
 
 /// 页面大标题。28pt rounded 是 iOS 26 的大标题语言。
 struct PaneHeader: View {
-    let title: String
+    /// nil = 嵌在别的页里（比如「密钥」的页签），外面已经有大标题，只留说明。
+    let title: String?
     let subtitle: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(title)
-                .font(.system(size: 28, weight: .bold, design: .rounded))
+            if let title {
+                Text(title)
+                    .font(.system(size: 28, weight: .bold, design: .rounded))
+            }
             if let subtitle {
                 Text(subtitle)
                     .font(.system(size: 13))
@@ -61,7 +64,7 @@ struct PaneHeader: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 20)
-        .padding(.top, 20)
+        .padding(.top, title == nil ? 10 : 20)
         .padding(.bottom, 12)
     }
 }

@@ -597,3 +597,90 @@ private extension Result {
         return nil
     }
 }
+
+final class GitHubDeploymentsTests: XCTestCase {
+    private var gh: FakeGH!
+
+    override func setUpWithError() throws { gh = try FakeGH() }
+    override func tearDown() { gh.remove() }
+
+    static let listJSON = """
+    {"data":{"repository":{"deployments":{"nodes":[
+      {"databaseId":3,"environment":"prod-kr","commitOid":"cccccccccccccccccccccccccccccccccccccccc","createdAt":"2026-12-01T08:00:00Z",
+       "description":"Hub：v1.3.0 上线到 prod-kr","ref":{"name":"v1.3.0"},"creator":{"login":"bob"},
+       "latestStatus":{"state":"FAILURE","description":"Hub：v1.3.0 失败：第 2 步失败。已自动回滚","createdAt":"2026-12-01T08:05:00Z"}},
+      {"databaseId":2,"environment":"prod-kr","commitOid":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","createdAt":"2026-11-30T08:00:00Z",
+       "description":"Hub：v1.2.0 上线到 prod-kr","ref":{"name":"v1.2.0"},"creator":{"login":"alice"},
+       "latestStatus":{"state":"SUCCESS","description":"","createdAt":"2026-11-30T08:03:00Z"}},
+      {"databaseId":1,"environment":"prod-kr","commitOid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","createdAt":"2026-11-20T08:00:00Z",
+       "description":"deploy","ref":null,"creator":{"login":"ci"},"latestStatus":{"state":"INACTIVE","description":"","createdAt":"2026-11-30T08:03:00Z"}},
+      {"databaseId":0,"environment":"staging","commitOid":"dddddddddddddddddddddddddddddddddddddddd","createdAt":"2026-12-01T09:00:00Z",
+       "description":"Hub：x","ref":{"name":"v1.3.0"},"creator":null,"latestStatus":null}
+    ]}}}}
+    """
+
+    func testParseListAndPickLive() throws {
+        let entries = try XCTUnwrap(GitHubDeployments.parseList(Self.listJSON))
+        XCTAssertEqual(entries.map(\.id), [3, 2, 1, 0])
+        XCTAssertEqual(entries[0].state, "FAILURE")
+        XCTAssertEqual(entries[0].detail, "v1.3.0 失败：第 2 步失败。已自动回滚", "状态说明比创建时的新，去掉 Hub 前缀")
+        XCTAssertEqual(entries[1].detail, "v1.2.0 上线到 prod-kr", "状态说明为空退回创建时的")
+        XCTAssertEqual(entries[2].ref, "aaaaaaa", "标签删了用短提交号")
+        XCTAssertFalse(entries[2].fromHub)
+        XCTAssertNil(entries[3].state)
+
+        let live = GitHubDeployments.liveByEnvironment(entries)
+        XCTAssertEqual(live["prod-kr"]?.ref, "v1.2.0", "失败的不算，取最新一次成功")
+        XCTAssertNil(live["staging"], "还没结论的不算线上")
+    }
+
+    func testListRunsGraphQLWithSplitSlug() throws {
+        try gh.install("echo '\(Self.listJSON.replacingOccurrences(of: "\n", with: ""))'")
+        let entries = try GitHubDeployments.list(repoSlug: "acme-dev/app", gh: gh.tool).get()
+        XCTAssertEqual(entries.count, 4)
+        XCTAssertTrue(gh.log.contains("owner=acme-dev"))
+        XCTAssertTrue(gh.log.contains("name=app"))
+    }
+
+    func testRejectsBadInputWithoutRunningGh() throws {
+        try gh.install("exit 0")
+        XCTAssertThrowsError(try GitHubDeployments.start(repoSlug: "bad", ref: "v1", environment: "e", description: "d", gh: gh.tool).get())
+        XCTAssertThrowsError(try GitHubDeployments.start(repoSlug: "a/b", ref: "--upload-pack=x", environment: "e", description: "d", gh: gh.tool).get())
+        XCTAssertEqual(gh.log, "")
+    }
+
+    func testStartSendsBodyThroughInputFile() throws {
+        // 把 --input 指向的文件内容也记下来，看请求体对不对。
+        try gh.install("""
+        while [ $# -gt 0 ]; do [ "$1" = "--input" ] && cat "$2" >> '\(gh.bin.path)/body.json'; shift; done
+        echo '{"id": 7}'
+        """)
+        let id = try GitHubDeployments.start(repoSlug: "a/b", ref: "v1.0.0", environment: "prod-kr", description: "v1.0.0 上线", gh: gh.tool).get()
+        XCTAssertEqual(id, 7)
+        let body = try String(contentsOf: gh.bin.appendingPathComponent("body.json"), encoding: .utf8)
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(body.utf8)) as? [String: Any])
+        XCTAssertEqual(object["ref"] as? String, "v1.0.0")
+        XCTAssertEqual(object["environment"] as? String, "prod-kr")
+        XCTAssertEqual(object["auto_merge"] as? Bool, false)
+        XCTAssertEqual((object["required_contexts"] as? [Any])?.count, 0, "CI 没全绿也要能记")
+        XCTAssertEqual(object["description"] as? String, "Hub：v1.0.0 上线")
+    }
+
+    func testReleaseNotOverwrittenWhenExists() throws {
+        try gh.install("exit 0")
+        XCTAssertEqual(try GitHubDeployments.createRelease(repoSlug: "a/b", tag: "v1", notes: "n", gh: gh.tool).get(), false)
+        XCTAssertFalse(gh.log.contains("release create"))
+    }
+
+    func testReleaseCreatedWhenMissing() throws {
+        try gh.install("case \"$1 $2\" in 'release view') exit 1;; esac; exit 0")
+        XCTAssertEqual(try GitHubDeployments.createRelease(repoSlug: "a/b", tag: "v1", notes: "n", gh: gh.tool).get(), true)
+        XCTAssertTrue(gh.log.contains("release create v1 --repo a/b --title v1 --notes-file"))
+        XCTAssertTrue(gh.log.contains("--verify-tag"))
+    }
+
+    func testClipKeepsDescriptionUnder140() {
+        XCTAssertEqual(GitHubDeployments.clip(String(repeating: "长", count: 200)).count, 140)
+        XCTAssertEqual(GitHubDeployments.clip("a\nb"), "a b")
+    }
+}

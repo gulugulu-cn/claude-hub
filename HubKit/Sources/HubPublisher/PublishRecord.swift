@@ -62,6 +62,12 @@ public final class PublishRecord {
         writeSummary()
     }
 
+    /// GitHub 上对应的部署记录 id，事后能对上。
+    func write(githubDeployment id: Int) {
+        summary["githubDeployment"] = id
+        writeSummary()
+    }
+
     func write(tag: String) {
         summary["tag"] = tag
         writeSummary()
@@ -149,6 +155,16 @@ public struct PublishRunSummary: Equatable, Sendable {
     /// 之后失败、回滚、没上线的都不算 —— 那些没改变线上。
     public static func lastDeployedByProject(directory: String = PublishRecord.defaultDirectory) -> [String: PublishRunSummary] {
         newestByProject(all(directory: directory).filter { $0.stage == "deployed" })
+    }
+
+    /// 这个项目在本机上线过的记录（有上线结论的），新的在前。GitHub 读不到时部署历史用它。
+    public static func deployHistory(
+        project: String, limit: Int = 30, directory: String = PublishRecord.defaultDirectory
+    ) -> [PublishRunSummary] {
+        all(directory: directory)
+            .filter { $0.project == project && $0.deployResult != nil }
+            .sorted { ($0.deployedAt ?? $0.startedAt ?? .distantPast) > ($1.deployedAt ?? $1.startedAt ?? .distantPast) }
+            .prefix(limit).map { $0 }
     }
 
     private static func newestByProject(_ summaries: [PublishRunSummary]) -> [String: PublishRunSummary] {

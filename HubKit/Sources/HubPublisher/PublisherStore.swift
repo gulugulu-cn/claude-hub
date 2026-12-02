@@ -643,7 +643,9 @@ public final class PublisherStore {
             serverMemory: references.0,
             history: references.1,
             release: release,
-            autoDeployTo: autoTarget
+            autoDeployTo: autoTarget,
+            // 部署历史记到 GitHub。origin 不是 github.com 的就只记本机。
+            repoSlug: release.flatMap { $0.repoSlug.isEmpty ? nil : $0.repoSlug } ?? GitHubCLI.repoSlug(repository: sourcePath)
         ))
     }
 

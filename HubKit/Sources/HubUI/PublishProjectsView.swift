@@ -163,6 +163,11 @@ private struct RepoPublishDetail: View {
     @State private var aheadOfLive: Int?
     /// 已经在线上，人还是点了「仍要重新发布」。改输入就收回。
     @State private var forceRepublish = false
+    /// GitHub 上的部署历史，新的在前。
+    @State private var history: [GitHubDeployments.Entry] = []
+    /// 读不到 GitHub 部署历史的原因。nil = 读到了（或还没读）。
+    @State private var historyError: String?
+    @State private var historyLoading = false
 
     private var config: ProjectPublishConfig { publisher.config(forKey: repo.id) }
     /// 这次要打的标签。没配格式时是 nil。
@@ -180,14 +185,35 @@ private struct RepoPublishDetail: View {
 
     /// 线上跑的版本，给人看的名字。
     private var liveLabel: String {
-        guard let online = onlineRun else { return "" }
+        guard let online else { return "" }
         return online.tag ?? onlineTag ?? String(online.commit.prefix(7))
+    }
+
+    /// 线上现在跑的版本：本机记录和 GitHub 部署历史里，目标服务器最近一次上线成功的那个，取较新的。
+    /// 只看本机的话，同事从他电脑上发过的这里不知道。
+    private var online: LiveVersion? {
+        let local = onlineRun.map {
+            LiveVersion(commit: $0.commit, tag: $0.tag, server: $0.deployServer ?? "", at: $0.deployedAt ?? $0.startedAt, by: nil)
+        }
+        let remote = targetServer
+            .flatMap { GitHubDeployments.liveByEnvironment(history)[$0.name] }
+            .flatMap { entry -> LiveVersion? in
+                guard !entry.commit.isEmpty else { return nil }
+                let isCommit = entry.ref.count >= 7 && entry.commit.hasPrefix(entry.ref)
+                return LiveVersion(commit: entry.commit, tag: isCommit ? nil : entry.ref, server: entry.environment,
+                                   at: entry.statusAt ?? entry.createdAt, by: entry.creator)
+            }
+        guard let remote else { return local }
+        guard let local else { return remote }
+        // 同一个提交优先用本机的：标签信息更全。
+        if local.commit == remote.commit { return local }
+        return (remote.at ?? .distantPast) > (local.at ?? .distantPast) ? remote : local
     }
 
     /// 要发的东西线上已经有了：填的 PR 全都在线上，或者没填 PR、当前提交就是（或早于）线上那个。
     /// 这时再发就是同一个版本重复部署，不给发布按钮。
     private var alreadyLive: Bool {
-        guard onlineRun != nil else { return false }
+        guard online != nil else { return false }
         if prNumbers.isEmpty {
             return prText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && headLive == true
         }
@@ -218,6 +244,11 @@ private struct RepoPublishDetail: View {
                     }
                 }
             }
+            DeployHistorySection(
+                entries: history, error: historyError, loading: historyLoading, repoSlug: repoSlug,
+                local: checkout.map { PublishRunSummary.deployHistory(project: $0.project.name) } ?? [],
+                reload: { Task { await loadHistory() } }
+            )
         }
         .formStyle(.grouped)
         .scrollContentBackground(.hidden)
@@ -237,6 +268,9 @@ private struct RepoPublishDetail: View {
         .task(id: "\(prText)|\(submitCount)") { await inspectPRs() }
         // 合过的 PR 查回来、工作区换了提交、线上换了版本，都要重新判断「是不是已经在线上」。
         .task(id: liveCheckKey) { await checkLive() }
+        // 发布结束（回到空闲、或上线有了结论）就重读：刚发的那条要出现在历史里。
+        .task(id: "\(sourceID)|\(stage == .idle)|\(session?.stage == .deployed)") { await loadHistory() }
+        .task(id: online?.commit ?? "") { await lookUpOnlineTag() }
         .onChange(of: prText) { _, _ in forceRepublish = false }
         // 填没填 PR 也要算进来：当前提交已有标签时不打新标签，但一旦要合 PR 就得打下一个。
         .task(id: "\(config.tagFormat)|\(snapshot?.commit ?? "")|\(prsToMerge.isEmpty)|\(stage == .idle)") { await computeNextTag() }
@@ -279,19 +313,20 @@ private struct RepoPublishDetail: View {
             } else {
                 LabeledContent("状态", value: "不是 git 仓库，或者还没有提交")
             }
-            if let online = onlineRun {
+            if let online {
                 // 「当前版本」是本地工作区，线上可能落后好几个版本；两个放在一起，不会把本地的当成线上的。
                 LabeledContent("线上版本") {
                     HStack(spacing: 6) {
                         Text((online.tag ?? onlineTag).map { "\($0)（\(online.commit.prefix(7))）" } ?? String(online.commit.prefix(7)))
-                        if let at = online.deployedAt ?? online.startedAt {
-                            Text("· \(online.deployServer ?? "")").foregroundStyle(.secondary)
+                        if let at = online.at {
+                            Text("· \(online.server)").foregroundStyle(.secondary)
+                            if let by = online.by, !by.isEmpty { Text("· \(by)").foregroundStyle(.secondary) }
                             Text(at, format: .relative(presentation: .named)).font(.caption).foregroundStyle(.tertiary)
                         }
                     }
                     .lineLimit(1)
                 }
-                .help("Hub 最近一次上线成功的版本。别人用别的方式发过的，这里看不到。")
+                .help("最近一次上线成功的版本：本机记录和 GitHub 部署历史（团队里谁从 Hub 发的都算）里较新的那个。不用 Hub 发的看不到。")
                 // Hub 只知道自己发的。远程出现了更新的标签，多半是有人从别处发过，摆出来别让人误以为线上还是旧的。
                 if let newer = tagState?.latest, let liveTag = online.tag ?? onlineTag, newer != liveTag {
                     LabeledContent("") {
@@ -394,12 +429,41 @@ private struct RepoPublishDetail: View {
         snapshot = collected
         loading = false
         publisher.refreshLastRuns()
-        if let commit = onlineRun?.commit, !commit.isEmpty {
-            let tags = await Task.detached { ReleaseTagger.tags(pointingAt: commit, repository: path) }.value
-            // 一个提交可能挂了好几个标签（b70d8b2 上有 167.1 和 169.1）：取规则里最大的那个，不是字母序第一个。
-            onlineTag = ReleaseTagger.latestTag(format: config.tagFormat, existing: tags) ?? tags.last
-        } else {
+    }
+
+    /// 线上那个提交上挂的标签。线上版本可能来自 GitHub 的记录，读回来之后才知道提交，所以单独跟着提交走。
+    private func lookUpOnlineTag() async {
+        guard let path = sourcePath, let commit = online?.commit, !commit.isEmpty else {
             onlineTag = nil
+            return
+        }
+        let tags = await Task.detached { ReleaseTagger.tags(pointingAt: commit, repository: path) }.value
+        guard !Task.isCancelled else { return }
+        // 一个提交可能挂了好几个标签（b70d8b2 上有 167.1 和 169.1）：取规则里最大的那个，不是字母序第一个。
+        onlineTag = ReleaseTagger.latestTag(format: config.tagFormat, existing: tags) ?? tags.last
+    }
+
+    /// 读 GitHub 上的部署历史。不是 GitHub 仓库、没登录 gh 就说原因，页面照常用本机记录。
+    private func loadHistory() async {
+        guard let path = sourcePath else { return }
+        historyLoading = true
+        defer { historyLoading = false }
+        let known = repoSlug
+        let result = await Task.detached { () -> (String?, Result<[GitHubDeployments.Entry], ReleaseError>?) in
+            guard let slug = known ?? GitHubCLI.repoSlug(repository: path) else { return (nil, nil) }
+            return (slug, GitHubDeployments.list(repoSlug: slug))
+        }.value
+        guard !Task.isCancelled else { return }
+        if repoSlug == nil { repoSlug = result.0 }
+        switch result.1 {
+        case nil:
+            history = []
+            historyError = "origin 不是 github.com，部署历史只记在这台电脑上"
+        case .success(let entries):
+            history = entries
+            historyError = nil
+        case .failure(let error):
+            historyError = error.message
         }
     }
 
@@ -594,13 +658,13 @@ private struct RepoPublishDetail: View {
 
     private var liveCheckKey: String {
         let merged = prChecks.values.compactMap { $0.info?.mergeCommit }.sorted().joined(separator: ",")
-        return "\(onlineRun?.commit ?? "")|\(snapshot?.commit ?? "")|\(merged)"
+        return "\(online?.commit ?? "")|\(snapshot?.commit ?? "")|\(merged)"
     }
 
     /// 拿 Hub 最近一次上线成功的提交，判断当前提交和填的 PR 是不是已经包含在里面（git merge-base --is-ancestor）。
     /// 本地没有的提交判断不了，就当不知道 —— 不能因为没 fetch 就说「已上线」挡住发布。
     private func checkLive() async {
-        guard let path = sourcePath, let live = onlineRun?.commit, !live.isEmpty, let head = snapshot?.commit else {
+        guard let path = sourcePath, let live = online?.commit, !live.isEmpty, let head = snapshot?.commit else {
             prLive = [:]
             headLive = nil
             aheadOfLive = nil
@@ -844,5 +908,137 @@ private struct HealthChip: View {
 
     private func color(_ fraction: Double) -> Color {
         fraction >= 0.9 ? IslandTheme.danger : fraction >= 0.7 ? IslandTheme.waiting : IslandTheme.shell
+    }
+}
+
+/// 线上跑的版本，不管是从本机记录还是 GitHub 部署历史得来的。
+private struct LiveVersion: Equatable {
+    var commit: String
+    var tag: String?
+    var server: String
+    var at: Date?
+    /// 谁发的（GitHub 登录名）。本机记录没有。
+    var by: String?
+}
+
+/// 部署历史：GitHub 上团队所有人从 Hub 发的记录。不是 GitHub 仓库、或者读不到时退回本机记录。
+private struct DeployHistorySection: View {
+    let entries: [GitHubDeployments.Entry]
+    let error: String?
+    let loading: Bool
+    let repoSlug: String?
+    let local: [PublishRunSummary]
+    let reload: () -> Void
+
+    @State private var expanded = false
+    private static let collapsedCount = 5
+
+    private var usesLocal: Bool { error != nil }
+
+    var body: some View {
+        Section {
+            if usesLocal {
+                if let error { PublishStyle.status("读不到 GitHub 部署历史：\(error)。下面是这台电脑上的记录", color: IslandTheme.waiting) }
+                if local.isEmpty {
+                    Text("这台电脑还没有上线记录").foregroundStyle(.secondary)
+                } else {
+                    ForEach(Array(visible(local).enumerated()), id: \.offset) { _, run in localRow(run) }
+                    moreButton(total: local.count)
+                }
+            } else if entries.isEmpty {
+                Text(loading ? "正在读 GitHub 上的部署历史…" : "GitHub 上还没有部署记录。之后从 Hub 上线会自动记在这里，团队里每个人都看得到。")
+                    .foregroundStyle(.secondary)
+            } else {
+                ForEach(visible(entries)) { entry in row(entry) }
+                moreButton(total: entries.count)
+            }
+        } header: {
+            HStack(spacing: 8) {
+                Text("部署历史")
+                if loading { ProgressView().controlSize(.mini) }
+                Spacer()
+                if let repoSlug, let url = URL(string: "https://github.com/\(repoSlug)/deployments") {
+                    Link("在 GitHub 上看", destination: url).font(.caption)
+                }
+                Button {
+                    reload()
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                }
+                .buttonStyle(.borderless)
+                .disabled(loading)
+                .help("重新读部署历史")
+            }
+        } footer: {
+            if !usesLocal {
+                Text("每次上线记一条到 GitHub 的 Deployments，版本内容写在标签的 Release 里。只记服务器名，不记 IP 和路径。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func visible<T>(_ items: [T]) -> ArraySlice<T> {
+        expanded ? items[...] : items.prefix(Self.collapsedCount)
+    }
+
+    @ViewBuilder
+    private func moreButton(total: Int) -> some View {
+        if total > Self.collapsedCount {
+            Button(expanded ? "收起" : "显示全部 \(total) 条") { expanded.toggle() }
+                .buttonStyle(.link)
+        }
+    }
+
+    private func row(_ entry: GitHubDeployments.Entry) -> some View {
+        let (label, color) = Self.state(entry.state)
+        return VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 8) {
+                Text(entry.ref).font(.body.monospacedDigit().weight(.medium))
+                Text(entry.shortCommit).font(.caption.monospaced()).foregroundStyle(.tertiary)
+                PublishStyle.status(label, color: color)
+                Spacer()
+                Text(entry.environment).foregroundStyle(.secondary)
+                if !entry.creator.isEmpty { Text("· \(entry.creator)").foregroundStyle(.secondary) }
+                if let at = entry.statusAt ?? entry.createdAt {
+                    Text(at, format: .dateTime.month().day().hour().minute()).font(.caption).foregroundStyle(.tertiary)
+                }
+            }
+            .lineLimit(1)
+            let detail = entry.detail
+            if !detail.isEmpty {
+                Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(1).help(detail)
+            }
+        }
+    }
+
+    private func localRow(_ run: PublishRunSummary) -> some View {
+        let ok = run.deployed
+        return VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 8) {
+                Text(run.tag ?? String(run.commit.prefix(7))).font(.body.monospacedDigit().weight(.medium))
+                PublishStyle.status(ok ? "成功" : "没上成", color: ok ? IslandTheme.shell : IslandTheme.waiting)
+                Spacer()
+                Text(run.deployServer ?? "").foregroundStyle(.secondary)
+                if let at = run.deployedAt ?? run.startedAt {
+                    Text(at, format: .dateTime.month().day().hour().minute()).font(.caption).foregroundStyle(.tertiary)
+                }
+            }
+            .lineLimit(1)
+            if let result = run.deployResult {
+                Text(result).font(.caption).foregroundStyle(.secondary).lineLimit(1).help(result)
+            }
+        }
+    }
+
+    /// GitHub 的状态 → 给人看的字和颜色。
+    static func state(_ state: String?) -> (String, Color) {
+        switch state {
+        case "SUCCESS": return ("线上", IslandTheme.shell)
+        case "INACTIVE": return ("成功，已被替换", .secondary)
+        case "FAILURE": return ("没上成", IslandTheme.waiting)
+        case "ERROR": return ("出错，要人看", .red)
+        case "IN_PROGRESS", "PENDING", "QUEUED": return ("进行中", .blue)
+        default: return ("没有结果", .secondary)
+        }
     }
 }

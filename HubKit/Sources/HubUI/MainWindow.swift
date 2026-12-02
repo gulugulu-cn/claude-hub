@@ -14,9 +14,10 @@ public enum DashboardSection: String, CaseIterable, Identifiable, Sendable {
     case projects = "项目"
     case guards = "规范检查"
     case publisher = "发布"
-    // 两个密钥相关的分区**刻意分开两行**，不合成一个「凭据」页：
+    // 两个密钥相关的分区在侧栏合成一个「密钥」入口（侧栏太长），但仍是**两个独立的页签**，内容绝不混排：
     // 一个的值会写成明文文件给 AI 用，一个绝不给任何自动化看到。
-    // 放进同一个页面只会让人以为它们是一回事，然后把线上库的密码填错地方。
+    // 页签名直接写出这个区别（「AI 可用」/「仅自己看」），免得把线上库的密码填错地方。
+    // 两个 case 都保留：脚本和车间还能直接打开其中一个页签。
     case secrets = "共用密钥"
     case credentials = "账号密码"
     case usage = "用量"
@@ -44,6 +45,16 @@ public enum DashboardSection: String, CaseIterable, Identifiable, Sendable {
         case "settings": return .settings
         default: return nil
         }
+    }
+
+    /// 侧栏上显示的名字。
+    var railTitle: String {
+        self == .secrets ? "密钥" : rawValue
+    }
+
+    /// 侧栏上点亮哪一格：账号密码页签算在「密钥」里。
+    var railItem: DashboardSection {
+        self == .credentials ? .secrets : self
     }
 
     var symbol: String {
@@ -197,7 +208,7 @@ public struct MainWindowView: View {
     /// 原来 210pt 的文字侧栏占了窗口近四分之一，而它只是九个入口。
     private var rail: some View {
         VStack(spacing: 2) {
-            ForEach(DashboardSection.allCases.filter { $0 != .settings }) { item in
+            ForEach(DashboardSection.allCases.filter { $0 != .settings && $0.railItem == $0 }) { item in
                 railButton(item)
             }
             Spacer(minLength: 0)
@@ -211,25 +222,26 @@ public struct MainWindowView: View {
 
     private func railButton(_ item: DashboardSection) -> some View {
         Button {
-            section = item
+            // 已经在「密钥」的某个页签上，再点侧栏不跳回第一个页签。
+            if section.railItem != item { section = item }
             // 自己从侧栏切的，就不是「进去看一眼」了，不再显示返回。
             cameFromWorkshop = false
         } label: {
             VStack(spacing: 3) {
                 Image(systemName: item.symbol).font(.system(size: 16, weight: .medium))
-                Text(item.rawValue).font(.system(size: 9, weight: .medium)).lineLimit(1)
+                Text(item.railTitle).font(.system(size: 9, weight: .medium)).lineLimit(1)
             }
             .frame(width: 62, height: 44)
             .overlay(alignment: .topTrailing) { railBadge(item) }
-            .foregroundStyle(section == item ? AnyShapeStyle(IslandTheme.busy) : AnyShapeStyle(.secondary))
+            .foregroundStyle(section.railItem == item ? AnyShapeStyle(IslandTheme.busy) : AnyShapeStyle(.secondary))
             .background(
-                section == item ? IslandTheme.busy.opacity(0.16) : .clear,
+                section.railItem == item ? IslandTheme.busy.opacity(0.16) : .clear,
                 in: .rect(cornerRadius: 10, style: .continuous)
             )
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
-        .help(item.rawValue)
+        .help(item == .secrets ? "密钥：共用密钥（AI 可用）、账号密码（仅自己看）" : item.rawValue)
     }
 
     /// 规范检查有要人看的（违规、错位目录、待确认）时，图标角上一个数。
@@ -285,10 +297,8 @@ public struct MainWindowView: View {
             GuardPane(guards: guards)
         case .publisher:
             PublisherPane(publisher: publisher, projects: projects, selection: $publishRepo)
-        case .secrets:
-            SecretsPane(secrets: secrets, projects: projects)
-        case .credentials:
-            CredentialsPane(credentials: credentials, projects: projects)
+        case .secrets, .credentials:
+            KeysPane(section: $section, secrets: secrets, credentials: credentials, projects: projects)
         case .usage:
             UsagePane()
         case .cleanup:

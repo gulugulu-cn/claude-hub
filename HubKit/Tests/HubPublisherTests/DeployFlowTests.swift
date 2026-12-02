@@ -375,4 +375,56 @@ final class DeployFlowTests: XCTestCase {
     func testQuote() {
         XCTAssertEqual(DeployRules.quote("/srv/it's"), "'/srv/it'\\''s'")
     }
+
+    // MARK: - GitHub 部署历史
+
+    /// 只记参数的假 gh：写状态的请求返回空，建部署返回 id 42。
+    private func fakeGH() throws -> (GitHubTool, URL) {
+        let bin = URL(fileURLWithPath: base).appendingPathComponent("gh-bin")
+        try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
+        let script = """
+        #!/bin/sh
+        echo "$@" >> '\(bin.path)/calls.log'
+        for a in "$@"; do case "$a" in */statuses) echo '{}'; exit 0;; esac; done
+        echo '{"id": 42}'
+        """
+        let gh = bin.appendingPathComponent("gh")
+        try script.write(to: gh, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: gh.path)
+        return (GitHubTool(path: bin.path + ":/usr/bin:/bin"), bin.appendingPathComponent("calls.log"))
+    }
+
+    private func snapshot(tag: String?) -> CheckoutSnapshot {
+        CheckoutSnapshot(
+            branch: "release", commit: String(repeating: "a", count: 40), subject: "s", committedAt: nil, changeCount: 0,
+            upstream: nil, unpushed: 0, unpulled: 0, onlineBranch: nil, aheadOfOnline: 0, behindOnline: 0,
+            tag: tag, commitsSinceTag: 0, fileVersion: nil, remoteCheckedAt: nil
+        )
+    }
+
+    /// 上线开始在 GitHub 记一条部署，结束写上结论。
+    func testDeployRecordsGitHubDeployment() async throws {
+        let session = try makeSession(deploy: ["swap@switch", "check@verify"])
+        let (gh, log) = try fakeGH()
+        session.setSnapshotForTesting(snapshot(tag: "v1.2.0"))
+        session.githubLog = .init(repoSlug: "acme-dev/app", gh: gh)
+        session.deploy(to: target(.production))
+        await waitForEnd(session)
+        XCTAssertEqual(session.stage, .deployed)
+        await waitUntil { session.log.contains { $0.text == "已记到 GitHub 部署历史" } }
+        let calls = (try? String(contentsOf: log, encoding: .utf8)) ?? ""
+        XCTAssertTrue(calls.contains("api -X POST repos/acme-dev/app/deployments --input"), calls)
+        XCTAssertTrue(calls.contains("api -X POST repos/acme-dev/app/deployments/42/statuses --input"), calls)
+    }
+
+    /// GitHub 记不上不影响上线。
+    func testGitHubFailureDoesNotBlockDeploy() async throws {
+        let session = try makeSession(deploy: ["swap@switch"])
+        session.setSnapshotForTesting(snapshot(tag: nil))
+        session.githubLog = .init(repoSlug: "acme-dev/app", gh: GitHubTool(path: "/nonexistent"))
+        session.deploy(to: target(.production))
+        await waitForEnd(session)
+        XCTAssertEqual(session.stage, .deployed)
+        await waitUntil { session.log.contains { $0.text.hasPrefix("没能记到 GitHub 部署历史") } }
+    }
 }

@@ -9,6 +9,8 @@ import SwiftUI
 struct SecretsPane: View {
     @Bindable var secrets: SharedSecretStore
     @Bindable var projects: ProjectStore
+    /// 嵌在「密钥」页的页签里：大标题由外面给。
+    var embedded = false
 
     @State private var selection: UUID?
     @State private var revealed: Set<UUID> = []
@@ -28,7 +30,7 @@ struct SecretsPane: View {
     var body: some View {
         VStack(spacing: 0) {
             PaneHeader(
-                title: "共用密钥",
+                title: embedded ? nil : "共用密钥",
                 subtitle: "一处配好，勾给要用的项目。值会写成明文 .env 文件供 AI 使用。"
             )
             VaultStateBanner(state: secrets.state)

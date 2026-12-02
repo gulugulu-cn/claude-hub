@@ -12,6 +12,8 @@ import SwiftUI
 struct CredentialsPane: View {
     @Bindable var credentials: CredentialStore
     @Bindable var projects: ProjectStore
+    /// 嵌在「密钥」页的页签里：大标题由外面给。
+    var embedded = false
 
     private enum Scope: Hashable {
         case project(String)
@@ -32,7 +34,7 @@ struct CredentialsPane: View {
     var body: some View {
         VStack(spacing: 0) {
             PaneHeader(
-                title: "账号密码",
+                title: embedded ? nil : "账号密码",
                 subtitle: "本地和线上分开记。只给你自己看 —— 不写进任何文件，也不会交给 AI。"
             )
             VaultStateBanner(state: credentials.state)

@@ -79,6 +79,10 @@ public final class PublishSession {
     public var uploadDirectory: String? { context?.uploadDirectory }
     @ObservationIgnored private var nextLineID = 0
     @ObservationIgnored private var record: PublishRecord?
+    /// 部署历史记到哪。nil = 不记（不是 GitHub 仓库、测试、演示）。
+    @ObservationIgnored var githubLog: GitHubLog?
+    /// 这次上线在 GitHub 上建的那条部署记录；建好之前是还在跑的任务。
+    @ObservationIgnored private var githubDeployment: Task<Int?, Never>?
     /// 每次开始都换一个。取消后旧进程迟到的输出靠它丢掉。
     @ObservationIgnored private var generation = 0
 
@@ -113,6 +117,8 @@ public final class PublishSession {
         session.stage = .succeeded
         return session
     }
+
+    func setSnapshotForTesting(_ snapshot: CheckoutSnapshot) { self.snapshot = snapshot }
     #endif
 
     // MARK: - 操作
@@ -140,6 +146,7 @@ public final class PublishSession {
         }
         skillsUsed = request.skills.map { ($0.name, String($0.sha256.prefix(12))) }
         record?.write(skills: request.skills)
+        githubLog = request.repoSlug.map { GitHubLog(repoSlug: $0) }
 
         if let release = request.release, !release.pullRequests.isEmpty {
             merge(release, request: request)
@@ -449,22 +456,41 @@ public final class PublishSession {
         let token = generation
         let given = request.release?.tagMessage ?? ""
         let previousTag = request.snapshot.tag
+        let github = githubLog
         Task.detached { [weak self] in
             // 没填 PR 也要打标签时，说明里写上一个标签以来合进来的 PR，和手打的标签一个样子。
+            let prs = ReleaseTagger.mergedPRs(repository: request.sourcePath, from: previousTag, to: snapshot.commit)
             var message = given
             if message.isEmpty {
-                let prs = ReleaseTagger.mergedPRs(repository: request.sourcePath, from: previousTag, to: snapshot.commit)
                 message = prs.isEmpty ? tag : ReleaseTagger.tagMessage(prs)
             }
             let result = ReleaseTagger.tag(
                 repository: request.sourcePath, name: tag, commit: snapshot.commit, message: message
             )
             let failure: String? = if case .failure(let error) = result { error.message } else { nil }
-            await self?.tagged(tag, failure: failure, token: token)
+            // 版本里有什么写进 Release：GitHub 上谁都能翻到，不用回来问发布的人。建不成不影响发布。
+            var releaseNote: String?
+            if failure == nil, let github {
+                let notes = Self.releaseNotes(prs, previousTag: previousTag)
+                switch GitHubDeployments.createRelease(repoSlug: github.repoSlug, tag: tag, notes: notes, gh: github.gh) {
+                case .success(true): releaseNote = "已在 GitHub 建 Release \(tag)"
+                case .success(false): releaseNote = "GitHub 上已经有 Release \(tag)，没动它"
+                case .failure(let error): releaseNote = "没能建 GitHub Release（不影响发布）：\(error.message)"
+                }
+            }
+            await self?.tagged(tag, failure: failure, releaseNote: releaseNote, token: token)
         }
     }
 
-    private func tagged(_ tag: String, failure: String?, token: Int) {
+    /// Release 的说明：这个版本包含哪些 PR。
+    nonisolated static func releaseNotes(_ prs: [MergedPR], previousTag: String?) -> String {
+        var lines = prs.map { "- #\($0.number) \($0.title)" }
+        if lines.isEmpty { lines = ["- 没有找到合进来的 PR"] }
+        if let previousTag { lines.append("\n相比 \(previousTag)。由 Hub 发布器打标签。") } else { lines.append("\n由 Hub 发布器打标签。") }
+        return lines.joined(separator: "\n")
+    }
+
+    private func tagged(_ tag: String, failure: String?, releaseNote: String? = nil, token: Int) {
         guard token == generation else { return }
         if let failure {
             pendingTarget = nil
@@ -476,6 +502,7 @@ public final class PublishSession {
         snapshot?.commitsSinceTag = 0
         stage = .succeeded
         append(.info, "已打标签 \(tag)")
+        if let releaseNote { append(.info, releaseNote) }
         deployPending()
     }
 
@@ -507,6 +534,7 @@ public final class PublishSession {
         let upload = DeployTarget.uploadDirectory(remotePath: target.remotePath, runID: sandbox.id)
         stage = .deploying(-1)
         append(.info, "上线到 \(target.server.name)：检查磁盘，再把 \(artifacts.count) 个产物传到 \(upload)")
+        startGitHubDeployment(target)
         let token = generation
         let artifacts = self.artifacts
         let connector = self.connector
@@ -749,6 +777,70 @@ public final class PublishSession {
         HubLog.publish.info("\(request?.projectName ?? "发布") 上线到 \(deployServerName ?? "?")：\(recordStage)，\(result)")
         record?.write(deploy: deploySteps, server: deployServerName ?? "", result: result, stage: recordStage)
         writeHistory(result: result)
+        finishGitHubDeployment(final, result: result)
+    }
+
+    /// 这次发的版本，给人看的名字：有标签用标签，没有用短提交号。
+    private var versionLabel: String? {
+        if let releaseTag { return releaseTag }
+        if let tag = snapshot?.tag, snapshot?.commitsSinceTag == 0 { return tag }
+        return snapshot.map { String($0.commit.prefix(7)) }
+    }
+
+    /// 上线一开始就在 GitHub 记一条「进行中」：中途 App 被关掉，别人也能看到有人发过、没发完。
+    private func startGitHubDeployment(_ target: DeployTarget) {
+        githubDeployment = nil
+        guard let github = githubLog, let snapshot, !snapshot.commit.isEmpty else { return }
+        // ref 用标签（GitHub 上直接显示版本号），没打标签就用提交。
+        let ref = releaseTag ?? (snapshot.commitsSinceTag == 0 ? snapshot.tag : nil) ?? snapshot.commit
+        let environment = target.server.name
+        let prs = mergedPullRequests.isEmpty ? "" : "，PR " + mergedPullRequests.map { "#\($0)" }.joined(separator: " ")
+        let description = "\(versionLabel ?? ref) 上线到 \(environment)\(prs)"
+        let token = generation
+        githubDeployment = Task.detached { [weak self] in
+            let result = GitHubDeployments.start(
+                repoSlug: github.repoSlug, ref: ref, environment: environment, description: description, gh: github.gh
+            )
+            await MainActor.run {
+                guard let self, token == self.generation else { return }
+                switch result {
+                case .success(let id): self.record?.write(githubDeployment: id)
+                case .failure(let error): self.append(.info, "没能记到 GitHub 部署历史（不影响上线）：\(error.message)")
+                }
+            }
+            if case .success(let id) = result { return id }
+            return nil
+        }
+    }
+
+    private func finishGitHubDeployment(_ final: Stage, result: String) {
+        guard let github = githubLog, let pending = githubDeployment else { return }
+        githubDeployment = nil
+        let outcome: GitHubDeployments.Outcome
+        switch final {
+        case .deployed: outcome = .success
+        case .deployFailed(let failure):
+            switch failure.live {
+            case .untouched, .rolledBack: outcome = .failure
+            case .rollbackFailed, .touchedNoRollback: outcome = .error
+            }
+        default: return
+        }
+        let description = GitHubDeployments.marker + (versionLabel.map { "\($0) " } ?? "") + result
+        let token = generation
+        Task.detached { [weak self] in
+            guard let id = await pending.value else { return }
+            let written = GitHubDeployments.finish(
+                repoSlug: github.repoSlug, id: id, outcome: outcome, description: description, gh: github.gh
+            )
+            await MainActor.run {
+                guard let self, token == self.generation else { return }
+                switch written {
+                case .success: self.append(.info, "已记到 GitHub 部署历史")
+                case .failure(let error): self.append(.info, "没能把结果写到 GitHub 部署历史：\(error.message)")
+                }
+            }
+        }
     }
 
     /// 一句话说清楚：哪里失败了，线上现在怎么样。日志、记录、运维历史都用它。

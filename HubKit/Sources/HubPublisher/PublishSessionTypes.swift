@@ -99,6 +99,12 @@ extension PublishSession {
         }
     }
 
+    /// 部署历史往哪个 GitHub 仓库记。测试换成假 gh。
+    struct GitHubLog: Sendable {
+        var repoSlug: String
+        var gh: GitHubTool = .default
+    }
+
     /// 目标服务器的运维知识库，进计划提示词。
     public struct ServerMemory: Sendable {
         public var alias: String
@@ -148,6 +154,8 @@ extension PublishSession {
         public var release: ReleaseSteps?
         /// 计划出来后不等人确认，过了 App 自检就直接打包并上线到这里。nil = 停在计划等人点。
         public var autoDeployTo: DeployTarget?
+        /// owner/repo。有的话部署历史记到这个仓库的 GitHub Deployments、标签建 Release。nil = 只记本机。
+        public var repoSlug: String?
 
         public init(
             projectName: String, sourcePath: String, snapshot: CheckoutSnapshot,
@@ -159,7 +167,8 @@ extension PublishSession {
             serverMemory: ServerMemory? = nil,
             history: [ServerMaintenance.HistoryEntry] = [],
             release: ReleaseSteps? = nil,
-            autoDeployTo: DeployTarget? = nil
+            autoDeployTo: DeployTarget? = nil,
+            repoSlug: String? = nil
         ) {
             self.projectName = projectName
             self.sourcePath = sourcePath
@@ -178,6 +187,7 @@ extension PublishSession {
             self.history = history
             self.release = release
             self.autoDeployTo = autoDeployTo
+            self.repoSlug = repoSlug
         }
     }
 }
